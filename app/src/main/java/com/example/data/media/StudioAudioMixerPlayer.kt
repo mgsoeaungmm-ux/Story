@@ -1,0 +1,269 @@
+package com.example.data.media
+
+import android.media.MediaPlayer
+import com.example.data.local.entity.AudioTrackEntity
+import com.example.data.local.entity.SceneAudioEntity
+import com.example.data.local.entity.SceneSoundEffectEntity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.File
+
+data class MixerPlaybackState(
+    val isPlaying: Boolean = false,
+    val activeLabel: String = "",
+    val activeItemId: String? = null,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val error: String? = null
+)
+
+class StudioAudioMixerPlayer {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var monitorJob: Job? = null
+
+    private var narrationPlayer: MediaPlayer? = null
+    private var bgmPlayer: MediaPlayer? = null
+    private val sfxPlayers = mutableListOf<MediaPlayer>()
+
+    private val _state = MutableStateFlow(MixerPlaybackState())
+    val state: StateFlow<MixerPlaybackState> = _state.asStateFlow()
+
+    fun playSingleClip(
+        itemId: String,
+        label: String,
+        filePath: String,
+        volume: Float = 1.0f,
+        trimStartMs: Long = 0L,
+        trimEndMs: Long = 0L,
+        fadeInMs: Long = 0L,
+        fadeOutMs: Long = 0L
+    ) {
+        stop()
+        val file = File(filePath)
+        if (!file.exists()) {
+            _state.value = MixerPlaybackState(error = "Audio file not found on device.")
+            return
+        }
+        runCatching {
+            val player = MediaPlayer().apply {
+                setDataSource(file.absolutePath)
+                prepare()
+                if (trimStartMs > 0L && trimStartMs < duration) {
+                    seekTo(trimStartMs.toInt())
+                }
+                setVolume(volume.coerceIn(0f, 1f), volume.coerceIn(0f, 1f))
+                setOnCompletionListener {
+                    stop()
+                }
+                start()
+            }
+            narrationPlayer = player
+            val effectiveEnd = if (trimEndMs > trimStartMs) {
+                trimEndMs.coerceAtMost(player.duration.toLong())
+            } else {
+                player.duration.toLong()
+            }
+            val effectiveDur = (effectiveEnd - trimStartMs).coerceAtLeast(1L)
+            _state.value = MixerPlaybackState(
+                isPlaying = true,
+                activeLabel = label,
+                activeItemId = itemId,
+                positionMs = 0L,
+                durationMs = effectiveDur
+            )
+            monitorSingleClip(player, trimStartMs, effectiveEnd, volume, fadeInMs, fadeOutMs)
+        }.onFailure { err ->
+            stop()
+            _state.value = MixerPlaybackState(error = err.message ?: "Playback error.")
+        }
+    }
+
+    fun playMixedScene(
+        sceneTitle: String,
+        sceneDurationMs: Long,
+        narration: SceneAudioEntity?,
+        bgmTrack: AudioTrackEntity?,
+        sfxList: List<SceneSoundEffectEntity>
+    ) {
+        stop()
+        val targetDurationMs = maxOf(
+            sceneDurationMs,
+            narration?.actualDurationMs ?: 0L,
+            1000L
+        )
+        runCatching {
+            if (narration != null && File(narration.localAudioPath).exists()) {
+                narrationPlayer = MediaPlayer().apply {
+                    setDataSource(narration.localAudioPath)
+                    prepare()
+                    val v = narration.volume.coerceIn(0f, 1f)
+                    setVolume(v, v)
+                    start()
+                }
+            }
+            if (bgmTrack != null && bgmTrack.isEnabled && File(bgmTrack.localAudioPath).exists()) {
+                bgmPlayer = MediaPlayer().apply {
+                    setDataSource(bgmTrack.localAudioPath)
+                    prepare()
+                    if (bgmTrack.trimStartMs > 0L && bgmTrack.trimStartMs < duration) {
+                        seekTo(bgmTrack.trimStartMs.toInt())
+                    }
+                    isLooping = true
+                    val startVol = if (bgmTrack.fadeInMs > 0L) 0.01f else bgmTrack.volume
+                    setVolume(startVol, startVol)
+                    start()
+                }
+            }
+
+            _state.value = MixerPlaybackState(
+                isPlaying = true,
+                activeLabel = "Mix: $sceneTitle",
+                activeItemId = narration?.sceneId ?: "mix",
+                positionMs = 0L,
+                durationMs = targetDurationMs
+            )
+
+            monitorMixedPlayback(
+                totalDurationMs = targetDurationMs,
+                bgmTrack = bgmTrack,
+                hasNarration = narrationPlayer != null,
+                sfxList = sfxList.filter { it.isEnabled && File(it.localAudioPath).exists() }
+            )
+        }.onFailure { err ->
+            stop()
+            _state.value = MixerPlaybackState(error = err.message ?: "Mixed playback failed.")
+        }
+    }
+
+    private fun monitorSingleClip(
+        player: MediaPlayer,
+        trimStartMs: Long,
+        trimEndMs: Long,
+        baseVolume: Float,
+        fadeInMs: Long,
+        fadeOutMs: Long
+    ) {
+        monitorJob?.cancel()
+        monitorJob = scope.launch {
+            while (isActive && player.isPlaying) {
+                val pos = player.currentPosition.toLong()
+                if (pos >= trimEndMs) {
+                    stop()
+                    break
+                }
+                val elapsed = (pos - trimStartMs).coerceAtLeast(0L)
+                val remaining = (trimEndMs - pos).coerceAtLeast(0L)
+                val fadeInFactor = if (fadeInMs > 0L && elapsed < fadeInMs) {
+                    elapsed.toFloat() / fadeInMs.toFloat()
+                } else 1f
+                val fadeOutFactor = if (fadeOutMs > 0L && remaining < fadeOutMs) {
+                    remaining.toFloat() / fadeOutMs.toFloat()
+                } else 1f
+                val vol = (baseVolume * minOf(fadeInFactor, fadeOutFactor)).coerceIn(0f, 1f)
+                runCatching { player.setVolume(vol, vol) }
+
+                _state.value = _state.value.copy(
+                    positionMs = elapsed,
+                    durationMs = (trimEndMs - trimStartMs).coerceAtLeast(1L)
+                )
+                delay(50L)
+            }
+        }
+    }
+
+    private fun monitorMixedPlayback(
+        totalDurationMs: Long,
+        bgmTrack: AudioTrackEntity?,
+        hasNarration: Boolean,
+        sfxList: List<SceneSoundEffectEntity>
+    ) {
+        monitorJob?.cancel()
+        val triggeredSfxIds = mutableSetOf<String>()
+        val startWallMs = System.currentTimeMillis()
+
+        monitorJob = scope.launch {
+            while (isActive) {
+                val elapsed = System.currentTimeMillis() - startWallMs
+                if (elapsed >= totalDurationMs) {
+                    stop()
+                    break
+                }
+
+                // Duck BGM gently while narration is active and apply fade in / fade out envelope
+                val bgm = bgmPlayer
+                if (bgm != null && bgmTrack != null) {
+                    val base = bgmTrack.volume.coerceIn(0f, 1f)
+                    val duckFactor = if (hasNarration && narrationPlayer?.isPlaying == true) 0.55f else 1.0f
+                    val fadeIn = if (bgmTrack.fadeInMs > 0L && elapsed < bgmTrack.fadeInMs) {
+                        elapsed.toFloat() / bgmTrack.fadeInMs.toFloat()
+                    } else 1f
+                    val remaining = (totalDurationMs - elapsed).coerceAtLeast(0L)
+                    val fadeOut = if (bgmTrack.fadeOutMs > 0L && remaining < bgmTrack.fadeOutMs) {
+                        remaining.toFloat() / bgmTrack.fadeOutMs.toFloat()
+                    } else 1f
+                    val vol = (base * duckFactor * minOf(fadeIn, fadeOut)).coerceIn(0f, 1f)
+                    runCatching { bgm.setVolume(vol, vol) }
+                }
+
+                // Trigger SFX at their exact offset in scene
+                sfxList.forEach { sfx ->
+                    if (sfx.id !in triggeredSfxIds && elapsed >= sfx.offsetInSceneMs) {
+                        triggeredSfxIds.add(sfx.id)
+                        runCatching {
+                            val sfxPlayer = MediaPlayer().apply {
+                                setDataSource(sfx.localAudioPath)
+                                prepare()
+                                if (sfx.trimStartMs > 0L && sfx.trimStartMs < duration) {
+                                    seekTo(sfx.trimStartMs.toInt())
+                                }
+                                val sv = sfx.volume.coerceIn(0f, 1f)
+                                setVolume(sv, sv)
+                                setOnCompletionListener { mp -> runCatching { mp.release() } }
+                                start()
+                            }
+                            sfxPlayers.add(sfxPlayer)
+                        }
+                    }
+                }
+
+                _state.value = _state.value.copy(positionMs = elapsed)
+                delay(50L)
+            }
+        }
+    }
+
+    fun stop() {
+        monitorJob?.cancel()
+        monitorJob = null
+        runCatching {
+            narrationPlayer?.apply {
+                if (isPlaying) stop()
+                release()
+            }
+        }
+        narrationPlayer = null
+        runCatching {
+            bgmPlayer?.apply {
+                if (isPlaying) stop()
+                release()
+            }
+        }
+        bgmPlayer = null
+        sfxPlayers.forEach { mp ->
+            runCatching {
+                if (mp.isPlaying) mp.stop()
+                mp.release()
+            }
+        }
+        sfxPlayers.clear()
+        _state.value = MixerPlaybackState(isPlaying = false)
+    }
+}

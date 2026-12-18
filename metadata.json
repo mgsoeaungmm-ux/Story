@@ -1,0 +1,6 @@
+{
+  "name": "AI Story Studio",
+  "description": "Premium AI film production studio for story generation, character bibles, and scene planning.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
