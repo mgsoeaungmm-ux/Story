@@ -2,16 +2,23 @@ package com.example.di
 
 import android.content.Context
 import com.example.data.ai.AiOrchestrator
+import com.example.data.ai.CloudflareAiProvider
+import com.example.data.ai.CloudflareApiService
+import com.example.data.ai.CohereAiProvider
+import com.example.data.ai.CohereApiService
 import com.example.data.ai.CustomHttpImageProvider
-import com.example.data.ai.GeminiAiProvider
-import com.example.data.ai.GeminiApiService
+import com.example.data.ai.EdgeTtsProvider
+import com.example.data.ai.GoogleGttsProvider
 import com.example.data.ai.GroqAiProvider
 import com.example.data.ai.GroqApiService
 import com.example.data.ai.HuggingFaceImageProvider
 import com.example.data.ai.ImageGenerationProvider
+import com.example.data.ai.LocalMyanmarTtsProviders
+import com.example.data.ai.MyanmarTtsOrchestrator
 import com.example.data.ai.NaraMiniTtsProvider
 import com.example.data.ai.SafeHttpClientFactory
 import com.example.data.local.StudioDatabase
+import com.example.data.media.AudioProcessingPipeline
 import com.example.data.media.MediaStorageManager
 import com.example.data.media.StudioAudioMixerPlayer
 import com.example.data.media.VideoRenderingEngine
@@ -43,6 +50,10 @@ class AppContainer(context: Context) {
         MediaStorageManager(appContext)
     }
 
+    val audioProcessingPipeline: AudioProcessingPipeline by lazy {
+        AudioProcessingPipeline(mediaStorageManager)
+    }
+
     val audioMixerPlayer: StudioAudioMixerPlayer by lazy {
         StudioAudioMixerPlayer()
     }
@@ -68,17 +79,27 @@ class AppContainer(context: Context) {
             .create(GroqApiService::class.java)
     }
 
-    private val geminiApiService: GeminiApiService by lazy {
+    private val cloudflareApiService: CloudflareApiService by lazy {
         Retrofit.Builder()
-            .baseUrl("https://generativelanguage.googleapis.com/")
+            .baseUrl(CloudflareAiProvider.BASE_URL)
             .client(okHttpClient)
             .addConverterFactory(MoshiConverterFactory.create(moshi))
             .build()
-            .create(GeminiApiService::class.java)
+            .create(CloudflareApiService::class.java)
+    }
+
+    private val cohereApiService: CohereApiService by lazy {
+        Retrofit.Builder()
+            .baseUrl(CohereAiProvider.BASE_URL)
+            .client(okHttpClient)
+            .addConverterFactory(MoshiConverterFactory.create(moshi))
+            .build()
+            .create(CohereApiService::class.java)
     }
 
     private val groqProvider by lazy { GroqAiProvider(groqApiService) }
-    private val geminiProvider by lazy { GeminiAiProvider(appContext, geminiApiService) }
+    private val cloudflareProvider by lazy { CloudflareAiProvider(cloudflareApiService) }
+    private val cohereProvider by lazy { CohereAiProvider(cohereApiService) }
 
     val huggingFaceImageProvider by lazy {
         HuggingFaceImageProvider(okHttpClient, mediaStorageManager)
@@ -92,6 +113,34 @@ class AppContainer(context: Context) {
         NaraMiniTtsProvider(okHttpClient, mediaStorageManager)
     }
 
+    val edgeTtsProvider by lazy {
+        EdgeTtsProvider(okHttpClient, mediaStorageManager)
+    }
+
+    val googleGttsProvider by lazy {
+        GoogleGttsProvider(okHttpClient, mediaStorageManager)
+    }
+
+    val localMyanmarTtsProviders by lazy {
+        LocalMyanmarTtsProviders(
+            context = appContext,
+            httpClient = okHttpClient,
+            mediaStorage = mediaStorageManager,
+            naraTtsProvider = naraMiniTtsProvider
+        )
+    }
+
+    val myanmarTtsOrchestrator by lazy {
+        MyanmarTtsOrchestrator(
+            keyStore = encryptedApiKeyStore,
+            naraProvider = naraMiniTtsProvider,
+            edgeProvider = edgeTtsProvider,
+            gttsProvider = googleGttsProvider,
+            localProviders = localMyanmarTtsProviders,
+            audioPipeline = audioProcessingPipeline
+        )
+    }
+
     fun getImageProvider(type: ImageProviderType): ImageGenerationProvider? = when (type) {
         ImageProviderType.HUGGING_FACE -> huggingFaceImageProvider
         ImageProviderType.CUSTOM_HTTP -> customHttpImageProvider
@@ -101,7 +150,8 @@ class AppContainer(context: Context) {
     val aiOrchestrator: AiOrchestrator by lazy {
         AiOrchestrator(
             groqProvider = groqProvider,
-            geminiProvider = geminiProvider,
+            cloudflareProvider = cloudflareProvider,
+            cohereProvider = cohereProvider,
             providerConfigDao = database.providerConfigDao(),
             keyStore = encryptedApiKeyStore
         )
@@ -115,7 +165,10 @@ class AppContainer(context: Context) {
             mediaStorage = mediaStorageManager,
             hfImageProvider = huggingFaceImageProvider,
             customImageProvider = customHttpImageProvider,
-            naraTtsProvider = naraMiniTtsProvider
+            naraTtsProvider = naraMiniTtsProvider,
+            ttsOrchestrator = myanmarTtsOrchestrator,
+            localTtsProviders = localMyanmarTtsProviders,
+            audioPipeline = audioProcessingPipeline
         )
     }
 }

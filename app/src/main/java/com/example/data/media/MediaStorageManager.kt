@@ -144,7 +144,45 @@ class MediaStorageManager(private val context: Context) {
         }.getOrDefault(0L)
 
         if (retrieverResult > 0L) return retrieverResult
-        return parseWavDurationMs(file)
+        val wavDuration = parseWavDurationMs(file)
+        if (wavDuration > 0L) return wavDuration
+        return estimateMp3DurationMs(file)
+    }
+
+    private fun estimateMp3DurationMs(file: File): Long {
+        return runCatching {
+            val bytes = file.readBytes()
+            if (bytes.size < 4) return 0L
+            var offset = 0
+            // Skip ID3v2 header if present
+            if (bytes.size > 10 && bytes[0] == 'I'.code.toByte() && bytes[1] == 'D'.code.toByte() && bytes[2] == '3'.code.toByte()) {
+                val size = ((bytes[6].toInt() and 0x7F) shl 21) or
+                    ((bytes[7].toInt() and 0x7F) shl 14) or
+                    ((bytes[8].toInt() and 0x7F) shl 7) or
+                    (bytes[9].toInt() and 0x7F)
+                offset = 10 + size
+            }
+            while (offset + 4 <= bytes.size) {
+                val b0 = bytes[offset].toInt() and 0xFF
+                val b1 = bytes[offset + 1].toInt() and 0xFF
+                if (b0 == 0xFF && (b1 and 0xE0) == 0xE0) {
+                    val b2 = bytes[offset + 2].toInt() and 0xFF
+                    val versionBits = (b1 ushr 3) and 0x03
+                    val bitrateIdx = (b2 ushr 4) and 0x0F
+                    val kbps = if (versionBits == 3) { // MPEG-1 Layer 3
+                        listOf(0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0)[bitrateIdx]
+                    } else { // MPEG-2/2.5 Layer 3
+                        listOf(0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0)[bitrateIdx]
+                    }
+                    if (kbps > 0) {
+                        val audioBytes = (bytes.size - offset).coerceAtLeast(1)
+                        return ((audioBytes.toLong() * 8L) / kbps.toLong()).coerceAtLeast(250L)
+                    }
+                }
+                offset++
+            }
+            0L
+        }.getOrDefault(0L)
     }
 
     private fun parseWavDurationMs(file: File): Long {

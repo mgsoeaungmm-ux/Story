@@ -121,14 +121,16 @@ class StudioLogicUnitTest {
         assertFalse(groqPrompt.usesReferenceImageConditioning)
         assertTrue(groqPrompt.positivePrompt.contains("Ko Min"))
 
-        val geminiPrompt = CharacterConsistencyPromptBuilder.buildForScene(
+        val cloudflarePrompt = CharacterConsistencyPromptBuilder.buildForScene(
             scene = scene,
             allCharacters = listOf(character),
             visualStyle = "Cinematic Realistic",
-            activeProvider = AiProviderType.GEMINI
+            activeProvider = AiProviderType.CLOUDFLARE
         )
-        assertTrue(geminiPrompt.usesReferenceImageConditioning)
-        assertEquals(1, geminiPrompt.referenceImageUris.size)
+        assertFalse(cloudflarePrompt.usesReferenceImageConditioning)
+        assertEquals(1, cloudflarePrompt.referenceImageUris.size)
+        assertTrue(cloudflarePrompt.positivePrompt.contains("Ko Min"))
+        assertTrue(AiProviderType.entries.none { it.id == "GEMINI" || it.id == "OPENROUTER" })
     }
 
     @Test

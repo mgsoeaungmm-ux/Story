@@ -33,6 +33,7 @@ data class SceneAudioEntity(
     val providerUsed: String = "NARA_MINI_V1",
     val endpointUsed: String = "",
     val localAudioPath: String,
+    val processedAudioPath: String? = null,
     val actualDurationMs: Long,
     val audioStartTimeMs: Long = 0L,
     val audioEndTimeMs: Long = actualDurationMs,

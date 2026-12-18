@@ -4,6 +4,8 @@ import android.net.Uri
 import com.example.data.ai.AiOrchestrator
 import com.example.data.ai.CustomHttpImageProvider
 import com.example.data.ai.HuggingFaceImageProvider
+import com.example.data.ai.LocalMyanmarTtsProviders
+import com.example.data.ai.MyanmarTtsOrchestrator
 import com.example.data.ai.NaraMiniTtsProvider
 import com.example.data.local.StudioDatabase
 import com.example.data.local.entity.AudioTrackEntity
@@ -23,22 +25,32 @@ import com.example.data.local.entity.SceneTimelineConfigEntity
 import com.example.data.local.entity.StoryEntity
 import com.example.data.local.entity.SubtitlePosition
 import com.example.data.local.entity.SubtitleSegmentEntity
+import com.example.data.local.entity.VoiceComparisonEntryEntity
 import com.example.data.local.relation.ProjectWithDetails
+import com.example.data.media.AudioProcessingPipeline
 import com.example.data.media.MediaStorageManager
+import com.example.data.media.ProcessedAudioReport
 import com.example.data.media.StudioBuiltInAudioPreset
 import com.example.data.security.EncryptedApiKeyStore
 import com.example.data.security.ImageProviderSettings
+import com.example.data.security.MultiTtsSettings
+import com.example.data.security.ProviderPolicySettings
 import com.example.domain.audio.AudioSyncEngine
 import com.example.domain.audio.AudioSyncResult
 import com.example.domain.model.AiProviderType
 import com.example.domain.model.CharacterIdentitySpec
+import com.example.domain.model.CloudflareModelCatalogItem
 import com.example.domain.model.GeneratedStoryPackage
 import com.example.domain.model.GradioSchemaInfo
 import com.example.domain.model.ImageAspectRatio
 import com.example.domain.model.ImageProviderCheckResult
 import com.example.domain.model.ImageProviderType
+import com.example.domain.model.ProviderUsageSnapshot
 import com.example.domain.model.SceneRegenerationRequest
 import com.example.domain.model.StoryGenerationRequest
+import com.example.domain.model.TtsEngineHealthStatus
+import com.example.domain.model.TtsEngineType
+import com.example.domain.model.TtsGenerationResult
 import com.example.domain.prompt.CharacterConsistencyPromptBuilder
 import com.example.domain.subtitle.MyanmarSubtitleEngine
 import com.example.domain.timeline.TimelineCalculationEngine
@@ -49,6 +61,11 @@ import kotlinx.coroutines.flow.first
 import java.io.File
 import java.util.UUID
 
+data class TtsSceneGenerationOutcome(
+    val audio: SceneAudioEntity,
+    val fallbackNotice: String? = null
+)
+
 class StudioRepository(
     private val database: StudioDatabase,
     private val keyStore: EncryptedApiKeyStore,
@@ -56,7 +73,10 @@ class StudioRepository(
     private val mediaStorage: MediaStorageManager,
     private val hfImageProvider: HuggingFaceImageProvider,
     private val customImageProvider: CustomHttpImageProvider,
-    private val naraTtsProvider: NaraMiniTtsProvider
+    private val naraTtsProvider: NaraMiniTtsProvider,
+    private val ttsOrchestrator: MyanmarTtsOrchestrator,
+    private val localTtsProviders: LocalMyanmarTtsProviders,
+    private val audioPipeline: AudioProcessingPipeline
 ) {
     private val projectDao = database.projectDao()
     private val storyDao = database.storyDao()
@@ -72,6 +92,7 @@ class StudioRepository(
     private val timelineConfigDao = database.timelineConfigDao()
     private val subtitleDao = database.subtitleDao()
     private val renderJobDao = database.renderJobDao()
+    private val voiceComparisonDao = database.voiceComparisonDao()
 
     val allProjectsWithDetails: Flow<List<ProjectWithDetails>> =
         projectDao.observeAllProjectsWithDetails()
@@ -85,6 +106,12 @@ class StudioRepository(
     val uiLanguage: Flow<AppLanguage> = keyStore.uiLanguage
 
     val imageProviderSettings: Flow<ImageProviderSettings> = keyStore.imageProviderSettings
+
+    val providerPolicySettings: Flow<ProviderPolicySettings> = keyStore.providerPolicySettings
+
+    val usageSnapshot: Flow<ProviderUsageSnapshot> = keyStore.usageSnapshot
+
+    val multiTtsSettings: Flow<MultiTtsSettings> = keyStore.multiTtsSettings
 
     val allImageJobs: Flow<List<ImageGenerationJobEntity>> = imageJobDao.observeAllJobs()
 
@@ -140,6 +167,45 @@ class StudioRepository(
         providerConfigDao.updateSelectedModel(provider.id, model)
     }
 
+    suspend fun updateProviderPolicySettings(
+        freeOnlyMode: Boolean? = null,
+        commercialUseMode: Boolean? = null,
+        cloudflareAccountId: String? = null,
+        cohereTestingEnabled: Boolean? = null
+    ) = keyStore.updateProviderPolicySettings(
+        freeOnlyMode = freeOnlyMode,
+        commercialUseMode = commercialUseMode,
+        cloudflareAccountId = cloudflareAccountId,
+        cohereTestingEnabled = cohereTestingEnabled
+    )
+
+    suspend fun updateMultiTtsSettings(
+        defaultEngine: TtsEngineType? = null,
+        backupEngine: TtsEngineType? = null,
+        edgeBridgeUrl: String? = null,
+        myanmarTtsServerUrl: String? = null,
+        f5MyanmarServerUrl: String? = null,
+        f5ReferenceAudioPath: String? = null,
+        f5ReferenceTranscript: String? = null
+    ) = keyStore.updateMultiTtsSettings(
+        defaultEngine = defaultEngine,
+        backupEngine = backupEngine,
+        edgeBridgeUrl = edgeBridgeUrl,
+        myanmarTtsServerUrl = myanmarTtsServerUrl,
+        f5MyanmarServerUrl = f5MyanmarServerUrl,
+        f5ReferenceAudioPath = f5ReferenceAudioPath,
+        f5ReferenceTranscript = f5ReferenceTranscript
+    )
+
+    suspend fun importF5ReferenceAudio(pickedUri: Uri): Result<String> = runCatching {
+        val (file, _) = mediaStorage.importPickedAudioUri(pickedUri, prefix = "f5_ref")
+        keyStore.updateMultiTtsSettings(f5ReferenceAudioPath = file.absolutePath)
+        file.absolutePath
+    }
+
+    suspend fun fetchCloudflareDynamicModels(): Result<List<CloudflareModelCatalogItem>> =
+        aiOrchestrator.fetchCloudflareModels()
+
     suspend fun testProviderConnection(
         provider: AiProviderType,
         candidateKey: String?,
@@ -148,7 +214,9 @@ class StudioRepository(
         val keyToUse = candidateKey?.takeIf { it.isNotBlank() } ?: keyStore.getApiKey(provider)
             ?: return Result.failure(IllegalStateException("Please enter an API key first."))
         return when (provider) {
-            AiProviderType.GROQ, AiProviderType.GEMINI ->
+            AiProviderType.GROQ,
+            AiProviderType.CLOUDFLARE,
+            AiProviderType.COHERE_TRIAL ->
                 aiOrchestrator.validateKey(provider, keyToUse, model)
             AiProviderType.HUGGING_FACE -> {
                 val check = hfImageProvider.checkAvailability(keyToUse, model)
@@ -565,6 +633,189 @@ class StudioRepository(
         return Result.success(updated)
     }
 
+    suspend fun improveProjectStory(
+        projectId: String,
+        notes: String = "",
+        explicitProviderId: String? = null
+    ): Result<StoryEntity> {
+        ensureProvidersSeeded()
+        val details = projectDao.getProjectWithDetails(projectId)
+            ?: return Result.failure(IllegalStateException("Project not found."))
+        val current = details.currentStory
+            ?: return Result.failure(IllegalStateException("No story found to improve yet."))
+
+        val improved = aiOrchestrator.improveStory(
+            title = current.title,
+            summary = current.summary,
+            completeStory = current.completeStory,
+            language = details.project.language,
+            style = details.project.style,
+            tone = details.project.tone,
+            notes = notes,
+            explicitProviderId = explicitProviderId
+        ).getOrElse { return Result.failure(it) }
+
+        val nextVersion = storyDao.getMaxVersion(projectId) + 1
+        storyDao.clearCurrentFlag(projectId)
+        val newEntity = StoryEntity(
+            id = UUID.randomUUID().toString(),
+            projectId = projectId,
+            version = nextVersion,
+            title = improved.title,
+            summary = improved.summary,
+            completeStory = improved.completeStory,
+            characterRelationships = current.characterRelationships,
+            providerUsed = improved.providerUsed.id,
+            modelUsed = improved.modelUsed,
+            isCurrent = true,
+            createdAt = System.currentTimeMillis()
+        )
+        storyDao.insertStory(newEntity)
+        projectDao.updateProjectStatus(projectId, "EDITED")
+        return Result.success(newEntity)
+    }
+
+    suspend fun generateAiCharacter(
+        projectId: String,
+        concept: String,
+        explicitProviderId: String? = null
+    ): Result<CharacterEntity> {
+        ensureProvidersSeeded()
+        val details = projectDao.getProjectWithDetails(projectId)
+            ?: return Result.failure(IllegalStateException("Project not found."))
+        val dto = aiOrchestrator.generateCharacterProfile(
+            storyTitle = details.currentStory?.title ?: details.project.title,
+            storySummary = details.currentStory?.summary ?: details.project.storyIdea,
+            genre = details.project.genre,
+            language = details.project.language,
+            concept = concept,
+            existingNames = details.characters.map { it.name },
+            explicitProviderId = explicitProviderId
+        ).getOrElse { return Result.failure(it) }
+
+        val now = System.currentTimeMillis()
+        val base = CharacterEntity(
+            id = UUID.randomUUID().toString(),
+            projectId = projectId,
+            name = dto.name,
+            role = dto.role,
+            ageDescription = dto.ageDescription,
+            appearance = dto.appearance,
+            hairStyle = dto.hairStyle,
+            clothing = dto.clothing,
+            bodyFeatures = dto.bodyFeatures,
+            personality = dto.personality,
+            voiceDescription = dto.voiceDescription,
+            createdAt = now,
+            updatedAt = now
+        )
+        val finalEntity = base.copy(
+            visualPromptSeed = CharacterConsistencyPromptBuilder.buildCharacterIdentityDescriptor(base)
+        )
+        characterDao.insertCharacter(finalEntity)
+        projectDao.updateProjectStatus(projectId, "EDITED")
+        return Result.success(finalEntity)
+    }
+
+    suspend fun enhanceSceneDialogue(
+        projectId: String,
+        sceneId: String,
+        notes: String = "",
+        explicitProviderId: String? = null
+    ): Result<SceneEntity> {
+        ensureProvidersSeeded()
+        val details = projectDao.getProjectWithDetails(projectId)
+            ?: return Result.failure(IllegalStateException("Project not found."))
+        val target = details.orderedScenes.firstOrNull { it.id == sceneId }
+            ?: return Result.failure(IllegalStateException("Scene not found."))
+
+        val charSpecs = details.characters.map { ch ->
+            CharacterIdentitySpec(
+                id = ch.id,
+                name = ch.name,
+                ageDescription = ch.ageDescription,
+                appearance = ch.appearance,
+                hairStyle = ch.hairStyle,
+                clothing = ch.clothing,
+                bodyFeatures = ch.bodyFeatures,
+                personality = ch.personality,
+                voiceDescription = ch.voiceDescription,
+                referenceImageUri = ch.referenceImageUri
+            )
+        }
+
+        val (newNarration, newDialogue) = aiOrchestrator.enhanceSceneDialogue(
+            storyTitle = details.currentStory?.title ?: details.project.title,
+            sceneTitle = target.title,
+            narration = target.narration,
+            currentDialogue = target.dialogue,
+            language = details.project.language,
+            tone = details.project.tone,
+            characters = charSpecs,
+            directorNotes = notes,
+            explicitProviderId = explicitProviderId
+        ).getOrElse { return Result.failure(it) }
+
+        val updated = target.copy(
+            narration = newNarration.ifBlank { target.narration },
+            dialogue = newDialogue.ifBlank { target.dialogue },
+            updatedAt = System.currentTimeMillis()
+        )
+        sceneDao.updateScene(updated)
+        projectDao.updateProjectStatus(projectId, "EDITED")
+        return Result.success(updated)
+    }
+
+    suspend fun generateAiImagePrompt(
+        projectId: String,
+        sceneId: String,
+        notes: String = "",
+        explicitProviderId: String? = null
+    ): Result<SceneEntity> {
+        ensureProvidersSeeded()
+        val details = projectDao.getProjectWithDetails(projectId)
+            ?: return Result.failure(IllegalStateException("Project not found."))
+        val target = details.orderedScenes.firstOrNull { it.id == sceneId }
+            ?: return Result.failure(IllegalStateException("Scene not found."))
+
+        val charSpecs = details.characters.map { ch ->
+            CharacterIdentitySpec(
+                id = ch.id,
+                name = ch.name,
+                ageDescription = ch.ageDescription,
+                appearance = ch.appearance,
+                hairStyle = ch.hairStyle,
+                clothing = ch.clothing,
+                bodyFeatures = ch.bodyFeatures,
+                personality = ch.personality,
+                voiceDescription = ch.voiceDescription,
+                referenceImageUri = ch.referenceImageUri
+            )
+        }
+
+        val res = aiOrchestrator.generateSceneImagePrompt(
+            sceneTitle = target.title,
+            environment = target.environment,
+            mood = target.mood,
+            cameraAngle = target.cameraAngle,
+            narration = target.narration,
+            visualStyle = details.project.style,
+            characters = charSpecs,
+            notes = notes,
+            explicitProviderId = explicitProviderId
+        ).getOrElse { return Result.failure(it) }
+
+        val updated = target.copy(
+            imagePrompt = res.imagePrompt,
+            negativePrompt = res.negativePrompt,
+            cameraAngle = res.cameraAngle,
+            mood = res.mood,
+            updatedAt = System.currentTimeMillis()
+        )
+        sceneDao.updateScene(updated)
+        return Result.success(updated)
+    }
+
     suspend fun upsertCharacter(character: CharacterEntity) {
         val withSeed = character.copy(
             visualPromptSeed = CharacterConsistencyPromptBuilder.buildCharacterIdentityDescriptor(character),
@@ -685,7 +936,7 @@ class StudioRepository(
 
     suspend fun getJobById(jobId: String): ImageGenerationJobEntity? = imageJobDao.getJobById(jobId)
 
-    // --- Part 2: Myanmar TTS (Nara Mini V1) & Audio Studio ---
+    // --- Part 2 & Multi-TTS: 5 API-Key-Free Myanmar TTS Engines & Audio Studio ---
 
     suspend fun inspectNaraTtsSchema(): GradioSchemaInfo {
         val settings = imageProviderSettings.first()
@@ -693,19 +944,72 @@ class StudioRepository(
         return naraTtsProvider.inspectLiveSchema(settings.naraSpaceHost, hfToken)
     }
 
+    suspend fun inspectAllTtsEngines(): List<TtsEngineHealthStatus> {
+        val settings = imageProviderSettings.first()
+        return ttsOrchestrator.inspectAllEngines(settings.naraSpaceHost)
+    }
+
+    suspend fun testSingleTtsEngine(
+        engine: TtsEngineType,
+        text: String,
+        voiceId: String
+    ): Result<TtsGenerationResult> {
+        val settings = imageProviderSettings.first()
+        val policy = keyStore.getPolicySnapshot()
+        val hfToken = keyStore.getApiKey(AiProviderType.HUGGING_FACE)
+        val raw = ttsOrchestrator.synthesizeSingleEngine(
+            engine = engine,
+            text = text,
+            voiceId = voiceId,
+            naraSpaceHost = settings.naraSpaceHost,
+            commercialUseMode = policy.commercialUseMode,
+            hfToken = hfToken
+        ).getOrElse { return Result.failure(it) }
+        val processed = audioPipeline.processSeparately(raw.localAudioPath).getOrNull()
+        return Result.success(raw.copy(processedAudioPath = processed?.processedPath))
+    }
+
+    suspend fun runVoiceComparisonBenchmark(
+        projectId: String,
+        testSentence: String
+    ): List<VoiceComparisonEntryEntity> {
+        val settings = imageProviderSettings.first()
+        val entries = ttsOrchestrator.runComparisonAcrossAllEngines(
+            projectId = projectId,
+            testSentence = testSentence,
+            naraSpaceHost = settings.naraSpaceHost
+        )
+        voiceComparisonDao.clearComparisonsForProject(projectId)
+        voiceComparisonDao.insertComparisons(entries)
+        return entries
+    }
+
+    suspend fun updateVoiceComparisonRating(entry: VoiceComparisonEntryEntity) {
+        voiceComparisonDao.updateComparison(entry)
+    }
+
+    suspend fun downloadLocalTtsModelWeights(engine: TtsEngineType): Result<String> {
+        val hfToken = keyStore.getApiKey(AiProviderType.HUGGING_FACE)
+        return localTtsProviders.downloadAndCacheModelWeights(engine, hfToken)
+    }
+
+    suspend fun processAudioSeparately(sourcePath: String): Result<ProcessedAudioReport> =
+        audioPipeline.processSeparately(sourcePath)
+
     suspend fun generateMyanmarSceneVoice(
         projectId: String,
         sceneId: String,
         narrationText: String,
-        voiceId: String
-    ): Result<SceneAudioEntity> {
+        voiceId: String,
+        preferredEngine: TtsEngineType? = null
+    ): Result<TtsSceneGenerationOutcome> {
         val settings = imageProviderSettings.first()
-        val hfToken = keyStore.getApiKey(AiProviderType.HUGGING_FACE)
-        val ttsResult = naraTtsProvider.synthesizeMyanmarSpeech(
+        val ttsResult = ttsOrchestrator.synthesizeWithSmartFallback(
             text = narrationText,
+            preferredEngine = preferredEngine,
             voiceId = voiceId,
-            hostUrl = settings.naraSpaceHost,
-            hfToken = hfToken
+            naraSpaceHost = settings.naraSpaceHost,
+            allowBackupFallback = true
         ).getOrElse { return Result.failure(it) }
 
         val existing = sceneAudioDao.getLatestAudioForScene(sceneId)
@@ -713,22 +1017,28 @@ class StudioRepository(
             projectId = projectId,
             sceneId = sceneId,
             narrationText = narrationText,
-            voiceId = voiceId,
+            voiceId = ttsResult.voiceUsed,
             localAudioPath = ttsResult.localAudioPath,
+            processedAudioPath = ttsResult.processedAudioPath,
             actualDurationMs = ttsResult.actualDurationMs
         )).copy(
             narrationText = narrationText,
-            voiceId = voiceId,
-            providerUsed = "NARA_MINI_V1",
+            voiceId = ttsResult.voiceUsed,
+            providerUsed = ttsResult.engineUsed.id,
             endpointUsed = ttsResult.endpointUsed,
             localAudioPath = ttsResult.localAudioPath,
+            processedAudioPath = ttsResult.processedAudioPath,
             actualDurationMs = ttsResult.actualDurationMs,
             isApproved = false,
             updatedAt = System.currentTimeMillis()
         )
         sceneAudioDao.insertOrReplaceAudio(entity)
         synchronizeProjectAudio(projectId)
-        return Result.success(sceneAudioDao.getLatestAudioForScene(sceneId) ?: entity)
+        val saved = sceneAudioDao.getLatestAudioForScene(sceneId) ?: entity
+        val fallbackNotice = ttsResult.fallbackFromEngine?.let { from ->
+            "${from.shortName} failed -> automatically switched to free backup ${ttsResult.engineUsed.shortName}."
+        }
+        return Result.success(TtsSceneGenerationOutcome(audio = saved, fallbackNotice = fallbackNotice))
     }
 
     suspend fun uploadManualSceneAudio(
@@ -738,6 +1048,7 @@ class StudioRepository(
         pickedUri: Uri
     ): Result<SceneAudioEntity> = runCatching {
         val (file, durationMs) = mediaStorage.importPickedAudioUri(pickedUri, prefix = "manual_narration")
+        val processed = audioPipeline.processSeparately(file.absolutePath).getOrNull()
         val existing = sceneAudioDao.getLatestAudioForScene(sceneId)
         val entity = (existing ?: SceneAudioEntity(
             projectId = projectId,
@@ -745,6 +1056,7 @@ class StudioRepository(
             narrationText = narrationText,
             voiceId = "User Recording",
             localAudioPath = file.absolutePath,
+            processedAudioPath = processed?.processedPath,
             actualDurationMs = durationMs
         )).copy(
             narrationText = narrationText,
@@ -752,6 +1064,7 @@ class StudioRepository(
             providerUsed = "MANUAL_UPLOAD",
             endpointUsed = "local-audio-picker",
             localAudioPath = file.absolutePath,
+            processedAudioPath = processed?.processedPath,
             actualDurationMs = durationMs,
             isApproved = false,
             updatedAt = System.currentTimeMillis()

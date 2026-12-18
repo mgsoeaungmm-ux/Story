@@ -118,6 +118,19 @@ fun AiStoryStudioRoot(
     val keyValidationMap by viewModel.keyValidationMap.collectAsStateWithLifecycle()
 
     val imageProviderSettings by viewModel.imageProviderSettings.collectAsStateWithLifecycle()
+    val providerPolicySettings by viewModel.providerPolicySettings.collectAsStateWithLifecycle()
+    val usageSnapshot by viewModel.usageSnapshot.collectAsStateWithLifecycle()
+    val multiTtsSettings by viewModel.multiTtsSettings.collectAsStateWithLifecycle()
+    val cloudflareCatalog by viewModel.cloudflareCatalog.collectAsStateWithLifecycle()
+    val isRefreshingCloudflareCatalog by viewModel.isRefreshingCloudflareCatalog.collectAsStateWithLifecycle()
+    val cloudflareCatalogNote by viewModel.cloudflareCatalogNote.collectAsStateWithLifecycle()
+    val ttsEngineStatuses by viewModel.ttsEngineStatuses.collectAsStateWithLifecycle()
+    val isCheckingTtsEngines by viewModel.isCheckingTtsEngines.collectAsStateWithLifecycle()
+    val isComparingVoices by viewModel.isComparingVoices.collectAsStateWithLifecycle()
+    val downloadingModelEngine by viewModel.downloadingModelEngine.collectAsStateWithLifecycle()
+    val ttsTestResult by viewModel.ttsTestResult.collectAsStateWithLifecycle()
+    val isAiTaskRunning by viewModel.isAiTaskRunning.collectAsStateWithLifecycle()
+
     val imageProviderCheck by viewModel.imageProviderCheck.collectAsStateWithLifecycle()
     val isCheckingImageProvider by viewModel.isCheckingImageProvider.collectAsStateWithLifecycle()
     val naraSchemaInfo by viewModel.naraSchemaInfo.collectAsStateWithLifecycle()
@@ -338,6 +351,7 @@ fun AiStoryStudioRoot(
                             existingProjectId = route.projectId,
                             providerConfigs = providerConfigs,
                             configuredProviders = configuredProviders,
+                            policySettings = providerPolicySettings,
                             generationState = generationState,
                             onGenerateStory = viewModel::startStoryGeneration,
                             onStoryGenerated = { generatedProjectId ->
@@ -364,6 +378,7 @@ fun AiStoryStudioRoot(
                             projectDetails = details,
                             allProjects = allProjects,
                             regeneratingSceneId = regeneratingSceneId,
+                            isAiTaskRunning = isAiTaskRunning,
                             onSelectProject = { id ->
                                 viewModel.setActiveProject(id)
                                 navController.navigate(StoryStudioRoute(id)) {
@@ -375,12 +390,15 @@ fun AiStoryStudioRoot(
                             onUpdateStory = viewModel::updateStory,
                             onSaveSnapshot = viewModel::saveStorySnapshot,
                             onRestoreVersion = viewModel::restoreStoryVersion,
+                            onImproveStory = { pId, notes -> viewModel.improveProjectStory(pId, notes) },
                             onUpdateScene = viewModel::updateScene,
                             onToggleApproveScene = viewModel::toggleSceneApproved,
                             onAddScene = viewModel::addScene,
                             onDeleteScene = viewModel::deleteScene,
                             onMoveScene = viewModel::moveScene,
                             onRegenerateScene = viewModel::regenerateScene,
+                            onEnhanceDialogue = { pId, sId -> viewModel.enhanceSceneDialogue(pId, sId) },
+                            onGenerateAiImagePrompt = { pId, sId -> viewModel.generateAiImagePrompt(pId, sId) },
                             onBack = { navController.popBackStack() }
                         )
                     }
@@ -399,6 +417,7 @@ fun AiStoryStudioRoot(
                             allProjects = allProjects,
                             providerConfigs = providerConfigs,
                             imageProviderSettings = imageProviderSettings,
+                            isAiTaskRunning = isAiTaskRunning,
                             onSelectProject = { id ->
                                 viewModel.setActiveProject(id)
                                 navController.navigate(CharacterStudioRoute(id)) {
@@ -408,6 +427,7 @@ fun AiStoryStudioRoot(
                             onCreateStory = { navController.navigate(CreateStoryRoute(resolvedId)) },
                             onNavigateModule = { tab -> navigateToModule(resolvedId, tab) },
                             onSaveCharacter = viewModel::saveCharacter,
+                            onCreateCharacterWithAi = { pId, concept -> viewModel.generateAiCharacter(pId, concept) },
                             onDeleteCharacter = viewModel::deleteCharacter,
                             onGenerateCharacterReference = viewModel::enqueueCharacterReferenceGeneration,
                             onUploadCharacterReference = viewModel::uploadManualCharacterReference,
@@ -458,6 +478,7 @@ fun AiStoryStudioRoot(
                             onDeleteSceneImage = viewModel::deleteSceneImage,
                             onCancelJob = viewModel::cancelImageJob,
                             onRetryJob = viewModel::retryImageJob,
+                            onGenerateAiImagePrompt = { pId, sId -> viewModel.generateAiImagePrompt(pId, sId) },
                             onShowMessage = viewModel::showMessage,
                             onBack = { navController.popBackStack() }
                         )
@@ -475,8 +496,14 @@ fun AiStoryStudioRoot(
                             strings = strings,
                             projectDetails = details,
                             allProjects = allProjects,
+                            policySettings = providerPolicySettings,
+                            multiTtsSettings = multiTtsSettings,
                             naraSchemaInfo = naraSchemaInfo,
-                            isCheckingSchema = isCheckingNaraSchema,
+                            ttsEngineStatuses = ttsEngineStatuses,
+                            isCheckingEngines = isCheckingTtsEngines,
+                            isComparingVoices = isComparingVoices,
+                            downloadingModelEngine = downloadingModelEngine,
+                            ttsTestResult = ttsTestResult,
                             ttsGeneratingSceneId = ttsGeneratingSceneId,
                             playbackState = mixerPlaybackState,
                             builtInBgmPresets = viewModel.builtInBgmPresets,
@@ -489,7 +516,13 @@ fun AiStoryStudioRoot(
                             },
                             onCreateStory = { navController.navigate(CreateStoryRoute(resolvedId)) },
                             onNavigateModule = { tab -> navigateToModule(resolvedId, tab) },
-                            onInspectNaraSchema = viewModel::inspectNaraTtsSchema,
+                            onInspectAllEngines = viewModel::inspectAllTtsEngines,
+                            onUpdateMultiTtsSettings = viewModel::updateMultiTtsSettings,
+                            onImportF5ReferenceAudio = viewModel::importF5ReferenceAudio,
+                            onDownloadLocalModelWeights = viewModel::downloadLocalTtsModelWeights,
+                            onTestSingleTtsEngine = viewModel::testSingleTtsEngine,
+                            onRunVoiceComparison = viewModel::runVoiceComparisonBenchmark,
+                            onUpdateComparisonRating = viewModel::updateVoiceComparisonRating,
                             onGenerateMyanmarVoice = viewModel::generateMyanmarVoice,
                             onUploadManualSceneAudio = viewModel::uploadManualSceneAudio,
                             onUpdateSceneNarrationText = viewModel::updateScene,
@@ -588,6 +621,12 @@ fun AiStoryStudioRoot(
                             configuredProviders = configuredProviders,
                             keyValidationMap = keyValidationMap,
                             imageProviderSettings = imageProviderSettings,
+                            policySettings = providerPolicySettings,
+                            usageSnapshot = usageSnapshot,
+                            multiTtsSettings = multiTtsSettings,
+                            cloudflareCatalog = cloudflareCatalog,
+                            isRefreshingCloudflareCatalog = isRefreshingCloudflareCatalog,
+                            cloudflareCatalogNote = cloudflareCatalogNote,
                             naraSchemaInfo = naraSchemaInfo,
                             isCheckingNaraSchema = isCheckingNaraSchema,
                             getMaskedKeyPreview = viewModel::getMaskedKeyPreview,
@@ -597,7 +636,10 @@ fun AiStoryStudioRoot(
                             onSaveApiKey = viewModel::saveApiKey,
                             onDeleteApiKey = viewModel::deleteApiKey,
                             onTestConnection = viewModel::testProviderConnection,
+                            onUpdatePolicySettings = viewModel::updateProviderPolicySettings,
+                            onRefreshCloudflareCatalog = viewModel::refreshCloudflareCatalog,
                             onUpdateImageProviderSettings = viewModel::updateImageProviderSettings,
+                            onUpdateMultiTtsSettings = viewModel::updateMultiTtsSettings,
                             onInspectNaraSchema = viewModel::inspectNaraTtsSchema,
                             onBack = { navController.popBackStack() }
                         )

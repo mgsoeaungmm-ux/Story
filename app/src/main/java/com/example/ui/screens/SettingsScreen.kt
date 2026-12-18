@@ -10,19 +10,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -43,9 +39,14 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.data.local.entity.ProviderConfigEntity
 import com.example.data.security.ImageProviderSettings
+import com.example.data.security.MultiTtsSettings
+import com.example.data.security.ProviderPolicySettings
 import com.example.domain.model.AiProviderType
+import com.example.domain.model.CloudflareModelCatalogItem
 import com.example.domain.model.GradioSchemaInfo
 import com.example.domain.model.ImageProviderType
+import com.example.domain.model.ProviderUsageSnapshot
+import com.example.domain.model.TtsEngineType
 import com.example.ui.components.StudioCard
 import com.example.ui.components.StudioGoldButton
 import com.example.ui.components.StudioOutlinedGoldButton
@@ -67,6 +68,12 @@ fun SettingsScreen(
     configuredProviders: Map<AiProviderType, Boolean>,
     keyValidationMap: Map<AiProviderType, KeyValidationStatus>,
     imageProviderSettings: ImageProviderSettings,
+    policySettings: ProviderPolicySettings,
+    usageSnapshot: ProviderUsageSnapshot,
+    multiTtsSettings: MultiTtsSettings,
+    cloudflareCatalog: List<CloudflareModelCatalogItem>,
+    isRefreshingCloudflareCatalog: Boolean,
+    cloudflareCatalogNote: String?,
     naraSchemaInfo: GradioSchemaInfo?,
     isCheckingNaraSchema: Boolean,
     getMaskedKeyPreview: (AiProviderType) -> String?,
@@ -76,8 +83,19 @@ fun SettingsScreen(
     onSaveApiKey: (AiProviderType, String) -> Boolean,
     onDeleteApiKey: (AiProviderType) -> Unit,
     onTestConnection: (AiProviderType, String?, String) -> Unit,
+    onUpdatePolicySettings: (Boolean?, Boolean?, String?, Boolean?) -> Unit,
+    onRefreshCloudflareCatalog: () -> Unit,
     onUpdateImageProviderSettings: (
         ImageProviderType?,
+        String?,
+        String?,
+        String?,
+        String?
+    ) -> Unit,
+    onUpdateMultiTtsSettings: (
+        TtsEngineType?,
+        TtsEngineType?,
+        String?,
         String?,
         String?,
         String?,
@@ -138,6 +156,15 @@ fun SettingsScreen(
                 }
 
                 item {
+                    ProviderPolicyAndUsageCard(
+                        strings = strings,
+                        policy = policySettings,
+                        usage = usageSnapshot,
+                        onUpdatePolicy = onUpdatePolicySettings
+                    )
+                }
+
+                item {
                     Text(
                         text = strings.providerPriorityTitle,
                         style = MaterialTheme.typography.titleLarge,
@@ -146,7 +173,7 @@ fun SettingsScreen(
                 }
 
                 val orderedConfigs = if (providerConfigs.isNotEmpty()) {
-                    providerConfigs
+                    providerConfigs.filter { AiProviderType.fromId(it.providerId).isStoryTextProvider }
                 } else {
                     listOf(
                         ProviderConfigEntity(
@@ -158,12 +185,20 @@ fun SettingsScreen(
                             supportsVisionConditioning = false
                         ),
                         ProviderConfigEntity(
-                            providerId = AiProviderType.GEMINI.id,
-                            displayName = AiProviderType.GEMINI.displayName,
-                            baseUrl = "https://generativelanguage.googleapis.com/",
-                            selectedModel = AiProviderType.GEMINI.availableModels.first(),
+                            providerId = AiProviderType.CLOUDFLARE.id,
+                            displayName = AiProviderType.CLOUDFLARE.displayName,
+                            baseUrl = "https://api.cloudflare.com/client/v4/",
+                            selectedModel = AiProviderType.CLOUDFLARE.availableModels.first(),
                             isPrimary = false,
-                            supportsVisionConditioning = true
+                            supportsVisionConditioning = false
+                        ),
+                        ProviderConfigEntity(
+                            providerId = AiProviderType.COHERE_TRIAL.id,
+                            displayName = AiProviderType.COHERE_TRIAL.displayName,
+                            baseUrl = "https://api.cohere.com/v2/",
+                            selectedModel = AiProviderType.COHERE_TRIAL.availableModels.first(),
+                            isPrimary = false,
+                            supportsVisionConditioning = false
                         )
                     )
                 }
@@ -171,10 +206,14 @@ fun SettingsScreen(
                 orderedConfigs.forEach { config ->
                     val providerType = AiProviderType.fromId(config.providerId)
                     item(key = config.providerId) {
-                        ProviderKeyVaultCard(
+                        StoryProviderVaultCard(
                             strings = strings,
                             providerType = providerType,
                             config = config,
+                            policy = policySettings,
+                            cloudflareCatalog = cloudflareCatalog,
+                            isRefreshingCatalog = isRefreshingCloudflareCatalog,
+                            catalogNote = cloudflareCatalogNote,
                             hasStoredKey = configuredProviders[providerType] == true,
                             maskedPreview = getMaskedKeyPreview(providerType),
                             validationStatus = keyValidationMap[providerType],
@@ -184,15 +223,16 @@ fun SettingsScreen(
                             onDeleteKey = { onDeleteApiKey(providerType) },
                             onTestConnection = { candidate, model ->
                                 onTestConnection(providerType, candidate, model)
-                            }
+                            },
+                            onUpdatePolicy = onUpdatePolicySettings,
+                            onRefreshCloudflareCatalog = onRefreshCloudflareCatalog
                         )
                     }
                 }
 
-                // Part 2: Image Generation Providers & Hugging Face Token
                 item {
                     Text(
-                        text = "Image & Myanmar TTS Providers (Part 2)",
+                        text = "Image & 5-Engine Myanmar TTS Settings",
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onBackground
                     )
@@ -216,16 +256,19 @@ fun SettingsScreen(
                     )
                 }
 
-                // Part 2: Nara Mini V1 TTS Space Host & Schema Check
                 item {
-                    NaraTtsSettingsCard(
-                        settings = imageProviderSettings,
+                    MultiTtsSettingsCard(
+                        strings = strings,
+                        policy = policySettings,
+                        imageSettings = imageProviderSettings,
+                        ttsSettings = multiTtsSettings,
                         naraSchemaInfo = naraSchemaInfo,
-                        isChecking = isCheckingNaraSchema,
-                        onSaveHost = { host ->
+                        isCheckingSchema = isCheckingNaraSchema,
+                        onSaveNaraHost = { host ->
                             onUpdateImageProviderSettings(null, null, null, null, host)
                         },
-                        onInspectSchema = onInspectNaraSchema
+                        onInspectNaraSchema = onInspectNaraSchema,
+                        onUpdateMultiTtsSettings = onUpdateMultiTtsSettings
                     )
                 }
 
@@ -442,264 +485,6 @@ private fun ImageProvidersConfigCard(
                 if (hasCustomKey) {
                     IconButton(onClick = { onDeleteApiKey(AiProviderType.CUSTOM_IMAGE) }) {
                         Icon(Icons.Filled.Delete, contentDescription = "Delete Custom Key", tint = StudioError)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun NaraTtsSettingsCard(
-    settings: ImageProviderSettings,
-    naraSchemaInfo: GradioSchemaInfo?,
-    isChecking: Boolean,
-    onSaveHost: (String) -> Unit,
-    onInspectSchema: () -> Unit
-) {
-    var hostInput by remember(settings.naraSpaceHost) { mutableStateOf(settings.naraSpaceHost) }
-    StudioCard(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(Icons.Filled.RecordVoiceOver, null, tint = StudioGold)
-                Text(
-                    text = "Nara Mini V1 — Myanmar TTS Space",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-            OutlinedTextField(
-                value = hostInput,
-                onValueChange = { hostInput = it },
-                label = { Text("Space Host URL") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StudioOutlinedGoldButton(
-                    text = "Save Host",
-                    onClick = { onSaveHost(hostInput) },
-                    modifier = Modifier.weight(1f)
-                )
-                StudioGoldButton(
-                    text = if (isChecking) "Checking..." else "Check Schema",
-                    enabled = !isChecking,
-                    onClick = {
-                        onSaveHost(hostInput)
-                        onInspectSchema()
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            if (naraSchemaInfo != null) {
-                StudioStatusPill(
-                    text = if (naraSchemaInfo.isReachable) "Endpoint: ${naraSchemaInfo.endpointName}" else "Unavailable",
-                    tint = if (naraSchemaInfo.isReachable) StudioSuccess else StudioError
-                )
-                Text(
-                    text = naraSchemaInfo.diagnosticMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ProviderKeyVaultCard(
-    strings: StudioStrings,
-    providerType: AiProviderType,
-    config: ProviderConfigEntity,
-    hasStoredKey: Boolean,
-    maskedPreview: String?,
-    validationStatus: KeyValidationStatus?,
-    onSetPrimary: () -> Unit,
-    onUpdateModel: (String) -> Unit,
-    onSaveKey: (String) -> Boolean,
-    onDeleteKey: () -> Unit,
-    onTestConnection: (String?, String) -> Unit
-) {
-    var keyInput by remember(providerType) { mutableStateOf("") }
-    var showKeyText by remember(providerType) { mutableStateOf(false) }
-
-    StudioCard(
-        highlighted = config.isPrimary,
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("provider_card_${providerType.id.lowercase()}")
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = providerType.displayName,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = if (providerType.supportsImageConditioning) {
-                            "Supports Text + Reference Image Conditioning"
-                        } else {
-                            "Fast Text Story Engine (No Image Conditioning)"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                StudioStatusPill(
-                    text = if (config.isPrimary) strings.primaryProviderBadge else strings.secondaryProviderBadge,
-                    tint = if (config.isPrimary) StudioGold else StudioWarning
-                )
-            }
-
-            if (!config.isPrimary) {
-                StudioOutlinedGoldButton(
-                    text = strings.setAsPrimary,
-                    onClick = onSetPrimary,
-                    modifier = Modifier.testTag("set_primary_${providerType.id.lowercase()}")
-                )
-            }
-
-            Text(
-                text = strings.modelLabel,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                providerType.availableModels.forEach { model ->
-                    FilterChip(
-                        selected = config.selectedModel == model,
-                        onClick = { onUpdateModel(model) },
-                        label = { Text(model) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.primary
-                        )
-                    )
-                }
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                StudioStatusPill(
-                    text = if (hasStoredKey) strings.keyConfigured else strings.keyMissing,
-                    tint = if (hasStoredKey) StudioSuccess else StudioError
-                )
-                if (hasStoredKey && !maskedPreview.isNullOrBlank()) {
-                    Text(
-                        text = "${strings.keyStoredMasked}: $maskedPreview",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            OutlinedTextField(
-                value = keyInput,
-                onValueChange = { keyInput = it },
-                label = { Text(strings.apiKeyLabel) },
-                placeholder = { Text(strings.enterApiKeyHint) },
-                leadingIcon = { Icon(Icons.Filled.Key, contentDescription = null, tint = StudioGold) },
-                trailingIcon = {
-                    IconButton(onClick = { showKeyText = !showKeyText }) {
-                        Icon(
-                            imageVector = if (showKeyText) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                            contentDescription = "Toggle key visibility"
-                        )
-                    }
-                },
-                visualTransformation = if (showKeyText) VisualTransformation.None else PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("api_key_input_${providerType.id.lowercase()}")
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                StudioGoldButton(
-                    text = strings.saveKey,
-                    enabled = keyInput.isNotBlank(),
-                    onClick = {
-                        if (onSaveKey(keyInput)) {
-                            keyInput = ""
-                        }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("save_key_btn_${providerType.id.lowercase()}")
-                )
-                StudioOutlinedGoldButton(
-                    text = strings.testConnection,
-                    enabled = (keyInput.isNotBlank() || hasStoredKey) && validationStatus?.isTesting != true,
-                    onClick = {
-                        onTestConnection(keyInput.takeIf { it.isNotBlank() }, config.selectedModel)
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("test_key_btn_${providerType.id.lowercase()}")
-                )
-                if (hasStoredKey) {
-                    IconButton(
-                        onClick = onDeleteKey,
-                        modifier = Modifier.testTag("delete_key_btn_${providerType.id.lowercase()}")
-                    ) {
-                        Icon(Icons.Filled.Delete, contentDescription = strings.deleteKey, tint = StudioError)
-                    }
-                }
-            }
-
-            if (validationStatus != null) {
-                if (validationStatus.isTesting) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), color = StudioGold)
-                        Text("Testing connection...", style = MaterialTheme.typography.bodySmall, color = StudioGold)
-                    }
-                } else if (!validationStatus.message.isNullOrBlank()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (validationStatus.isSuccess) {
-                            Icon(
-                                Icons.Filled.CheckCircle,
-                                contentDescription = null,
-                                tint = StudioSuccess,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                        Text(
-                            text = validationStatus.message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (validationStatus.isSuccess) StudioSuccess else StudioError
-                        )
                     }
                 }
             }

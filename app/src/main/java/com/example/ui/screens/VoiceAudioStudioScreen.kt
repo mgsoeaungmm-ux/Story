@@ -22,18 +22,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -42,18 +39,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,15 +53,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import com.example.data.ai.NaraMiniTtsProvider
 import com.example.data.local.entity.AudioTrackEntity
 import com.example.data.local.entity.SceneAudioEntity
 import com.example.data.local.entity.SceneEntity
 import com.example.data.local.entity.SceneSoundEffectEntity
+import com.example.data.local.entity.VoiceComparisonEntryEntity
 import com.example.data.local.relation.ProjectWithDetails
 import com.example.data.media.MixerPlaybackState
 import com.example.data.media.StudioBuiltInAudioPreset
+import com.example.data.security.MultiTtsSettings
+import com.example.data.security.ProviderPolicySettings
 import com.example.domain.model.GradioSchemaInfo
+import com.example.domain.model.TtsEngineHealthStatus
+import com.example.domain.model.TtsEngineType
+import com.example.domain.model.TtsGenerationResult
 import com.example.ui.components.CinemaBadgeText
 import com.example.ui.components.ProjectPickerBanner
 import com.example.ui.components.StudioCard
@@ -84,15 +81,20 @@ import com.example.ui.theme.StudioError
 import com.example.ui.theme.StudioGold
 import com.example.ui.theme.StudioSuccess
 import com.example.ui.theme.StudioWarning
-import java.util.Locale
 
 @Composable
 fun VoiceAudioStudioScreen(
     strings: StudioStrings,
     projectDetails: ProjectWithDetails?,
     allProjects: List<ProjectWithDetails>,
+    policySettings: ProviderPolicySettings,
+    multiTtsSettings: MultiTtsSettings,
     naraSchemaInfo: GradioSchemaInfo?,
-    isCheckingSchema: Boolean,
+    ttsEngineStatuses: List<TtsEngineHealthStatus>,
+    isCheckingEngines: Boolean,
+    isComparingVoices: Boolean,
+    downloadingModelEngine: TtsEngineType?,
+    ttsTestResult: Pair<TtsEngineType, Result<TtsGenerationResult>>?,
     ttsGeneratingSceneId: String?,
     playbackState: MixerPlaybackState,
     builtInBgmPresets: List<StudioBuiltInAudioPreset>,
@@ -100,8 +102,22 @@ fun VoiceAudioStudioScreen(
     onSelectProject: (String) -> Unit,
     onCreateStory: () -> Unit,
     onNavigateModule: (StudioModuleTab) -> Unit,
-    onInspectNaraSchema: () -> Unit,
-    onGenerateMyanmarVoice: (String, String, String, String) -> Unit,
+    onInspectAllEngines: () -> Unit,
+    onUpdateMultiTtsSettings: (
+        TtsEngineType?,
+        TtsEngineType?,
+        String?,
+        String?,
+        String?,
+        String?,
+        String?
+    ) -> Unit,
+    onImportF5ReferenceAudio: (Uri) -> Unit,
+    onDownloadLocalModelWeights: (TtsEngineType) -> Unit,
+    onTestSingleTtsEngine: (TtsEngineType, String, String) -> Unit,
+    onRunVoiceComparison: (String, String) -> Unit,
+    onUpdateComparisonRating: (VoiceComparisonEntryEntity) -> Unit,
+    onGenerateMyanmarVoice: (String, String, String, String, TtsEngineType?) -> Unit,
     onUploadManualSceneAudio: (String, String, String, Uri) -> Unit,
     onUpdateSceneNarrationText: (SceneEntity) -> Unit,
     onToggleApproveAudio: (SceneAudioEntity) -> Unit,
@@ -121,14 +137,17 @@ fun VoiceAudioStudioScreen(
     onBack: () -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
-    var selectedVoice by remember(naraSchemaInfo) {
-        mutableStateOf(
+    var activeEngine by remember(multiTtsSettings.defaultEngine) {
+        mutableStateOf(multiTtsSettings.defaultEngine)
+    }
+    var selectedVoice by remember(activeEngine, naraSchemaInfo) {
+        val dynamicNara = if (activeEngine == TtsEngineType.NARA_MINI_V1) {
             naraSchemaInfo?.availableVoices?.firstOrNull()
-                ?: NaraMiniTtsProvider.DEFAULT_NARA_VOICES.first()
-        )
+        } else null
+        mutableStateOf(dynamicNara ?: activeEngine.defaultVoices.first())
     }
 
-    var uploadAudioTarget by remember { mutableStateOf<String?>(null) } // "NAR:<sceneId>" | "BGM" | "SFX:<sceneId>"
+    var uploadAudioTarget by remember { mutableStateOf<String?>(null) } // "NAR:<sceneId>" | "BGM" | "SFX:<sceneId>" | "F5REF"
     var uploadNarrationText by remember { mutableStateOf("") }
     var sfxDialogScene by remember { mutableStateOf<SceneEntity?>(null) }
 
@@ -136,16 +155,17 @@ fun VoiceAudioStudioScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         val target = uploadAudioTarget
-        if (uri != null && target != null && projectDetails != null) {
+        if (uri != null && target != null) {
             when {
-                target.startsWith("NAR:") -> {
+                target == "F5REF" -> onImportF5ReferenceAudio(uri)
+                projectDetails != null && target.startsWith("NAR:") -> {
                     val sceneId = target.removePrefix("NAR:")
                     onUploadManualSceneAudio(projectDetails.project.id, sceneId, uploadNarrationText, uri)
                 }
-                target == "BGM" -> {
+                projectDetails != null && target == "BGM" -> {
                     onUploadUserBgm(projectDetails.project.id, "Custom Background Music", uri)
                 }
-                target.startsWith("SFX:") -> {
+                projectDetails != null && target.startsWith("SFX:") -> {
                     val sceneId = target.removePrefix("SFX:")
                     onUploadUserSfx(projectDetails.project.id, sceneId, "Custom SFX", uri)
                 }
@@ -167,7 +187,7 @@ fun VoiceAudioStudioScreen(
         ) {
             StudioTopHeader(
                 title = projectDetails?.project?.title ?: strings.screenVoiceStudio,
-                subtitle = "Nara Mini V1 Myanmar TTS & Audio Studio",
+                subtitle = "5-Engine Myanmar TTS • Comparison & Audio Mixer",
                 onBack = onBack
             )
             StudioModuleStrip(
@@ -202,46 +222,76 @@ fun VoiceAudioStudioScreen(
                     Tab(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
-                        text = { Text("Audio Mixer") },
-                        modifier = Modifier.testTag("voice_tab_mixer")
+                        text = { Text(strings.compareVoicesTab) },
+                        modifier = Modifier.testTag("voice_tab_compare")
                     )
                     Tab(
                         selected = selectedTab == 2,
                         onClick = { selectedTab = 2 },
-                        text = { Text("Timeline Sync") },
+                        text = { Text("Mixer") },
+                        modifier = Modifier.testTag("voice_tab_mixer")
+                    )
+                    Tab(
+                        selected = selectedTab == 3,
+                        onClick = { selectedTab = 3 },
+                        text = { Text("Sync") },
                         modifier = Modifier.testTag("voice_tab_sync")
                     )
                 }
 
                 when (selectedTab) {
-                    0 -> MyanmarTtsTab(
+                    0 -> MyanmarMultiTtsTab(
                         projectDetails = projectDetails,
+                        policySettings = policySettings,
+                        multiTtsSettings = multiTtsSettings,
                         naraSchemaInfo = naraSchemaInfo,
-                        isCheckingSchema = isCheckingSchema,
+                        engineStatuses = ttsEngineStatuses,
+                        isCheckingEngines = isCheckingEngines,
+                        downloadingModelEngine = downloadingModelEngine,
+                        ttsTestResult = ttsTestResult,
+                        activeEngine = activeEngine,
                         selectedVoice = selectedVoice,
                         ttsGeneratingSceneId = ttsGeneratingSceneId,
+                        onSelectEngine = { engine ->
+                            activeEngine = engine
+                            selectedVoice = engine.defaultVoices.first()
+                        },
                         onSelectVoice = { selectedVoice = it },
-                        onInspectSchema = onInspectNaraSchema,
+                        onInspectAllEngines = onInspectAllEngines,
+                        onSetDefaultEngine = { engine ->
+                            onUpdateMultiTtsSettings(engine, null, null, null, null, null, null)
+                        },
+                        onSetBackupEngine = { engine ->
+                            onUpdateMultiTtsSettings(null, engine, null, null, null, null, null)
+                        },
+                        onPickF5RefAudio = {
+                            uploadAudioTarget = "F5REF"
+                            audioPickerLauncher.launch(arrayOf("audio/*"))
+                        },
+                        onUpdateF5Transcript = { transcript ->
+                            onUpdateMultiTtsSettings(null, null, null, null, null, null, transcript)
+                        },
+                        onDownloadWeights = onDownloadLocalModelWeights,
+                        onTestEngine = { engine, text, voice ->
+                            onTestSingleTtsEngine(engine, text, voice)
+                        },
                         onSaveNarrationText = onUpdateSceneNarrationText,
                         onGenerateVoice = { scene, text ->
-                            onGenerateMyanmarVoice(projectDetails.project.id, scene.id, text, selectedVoice)
+                            onGenerateMyanmarVoice(
+                                projectDetails.project.id,
+                                scene.id,
+                                text,
+                                selectedVoice,
+                                activeEngine
+                            )
                         },
                         onUploadAudio = { scene, text ->
                             uploadAudioTarget = "NAR:${scene.id}"
                             uploadNarrationText = text
                             audioPickerLauncher.launch(arrayOf("audio/*"))
                         },
-                        onPlayAudio = { audio ->
-                            onPlaySingleClip(
-                                audio.id,
-                                "Narration (${audio.voiceId})",
-                                audio.localAudioPath,
-                                audio.volume,
-                                0L,
-                                audio.actualDurationMs,
-                                0L,
-                                0L
-                            )
+                        onPlayPath = { id, label, path, vol, dur ->
+                            onPlaySingleClip(id, label, path, vol, 0L, dur, 0L, 0L)
                         },
                         onToggleApprove = onToggleApproveAudio,
                         onDeleteAudio = { audio ->
@@ -249,7 +299,20 @@ fun VoiceAudioStudioScreen(
                         }
                     )
 
-                    1 -> AudioMixerTab(
+                    1 -> VoiceComparisonStudioTab(
+                        strings = strings,
+                        projectDetails = projectDetails,
+                        isComparingVoices = isComparingVoices,
+                        onRunComparison = { sentence ->
+                            onRunVoiceComparison(projectDetails.project.id, sentence)
+                        },
+                        onUpdateRating = onUpdateComparisonRating,
+                        onPlayAudio = { id, label, path ->
+                            onPlaySingleClip(id, label, path, 1f, 0L, 0L, 0L, 0L)
+                        }
+                    )
+
+                    2 -> AudioMixerTab(
                         projectDetails = projectDetails,
                         builtInBgmPresets = builtInBgmPresets,
                         onAddBuiltInBgm = { preset ->
@@ -291,7 +354,7 @@ fun VoiceAudioStudioScreen(
                         onPlayMixedScene = onPlayMixedScene
                     )
 
-                    2 -> AudioSyncTab(
+                    3 -> AudioSyncTab(
                         projectDetails = projectDetails,
                         onSynchronize = { onSynchronizeAudio(projectDetails.project.id) },
                         onPlayMixedScene = onPlayMixedScene
@@ -346,7 +409,7 @@ private fun PlaybackBar(
                     )
                     if (playbackState.durationMs > 0L) {
                         Text(
-                            text = "${formatSec(playbackState.positionMs)} / ${formatSec(playbackState.durationMs)}",
+                            text = "${formatAudioSec(playbackState.positionMs)} / ${formatAudioSec(playbackState.durationMs)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -360,8 +423,7 @@ private fun PlaybackBar(
                 Spacer(modifier = Modifier.height(6.dp))
                 LinearProgressIndicator(
                     progress = {
-                        (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat())
-                            .coerceIn(0f, 1f)
+                        (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
                     },
                     modifier = Modifier.fillMaxWidth(),
                     color = StudioGold
@@ -372,22 +434,47 @@ private fun PlaybackBar(
 }
 
 @Composable
-private fun MyanmarTtsTab(
+private fun MyanmarMultiTtsTab(
     projectDetails: ProjectWithDetails,
+    policySettings: ProviderPolicySettings,
+    multiTtsSettings: MultiTtsSettings,
     naraSchemaInfo: GradioSchemaInfo?,
-    isCheckingSchema: Boolean,
+    engineStatuses: List<TtsEngineHealthStatus>,
+    isCheckingEngines: Boolean,
+    downloadingModelEngine: TtsEngineType?,
+    ttsTestResult: Pair<TtsEngineType, Result<TtsGenerationResult>>?,
+    activeEngine: TtsEngineType,
     selectedVoice: String,
     ttsGeneratingSceneId: String?,
+    onSelectEngine: (TtsEngineType) -> Unit,
     onSelectVoice: (String) -> Unit,
-    onInspectSchema: () -> Unit,
+    onInspectAllEngines: () -> Unit,
+    onSetDefaultEngine: (TtsEngineType) -> Unit,
+    onSetBackupEngine: (TtsEngineType) -> Unit,
+    onPickF5RefAudio: () -> Unit,
+    onUpdateF5Transcript: (String) -> Unit,
+    onDownloadWeights: (TtsEngineType) -> Unit,
+    onTestEngine: (TtsEngineType, String, String) -> Unit,
     onSaveNarrationText: (SceneEntity) -> Unit,
     onGenerateVoice: (SceneEntity, String) -> Unit,
     onUploadAudio: (SceneEntity, String) -> Unit,
-    onPlayAudio: (SceneAudioEntity) -> Unit,
+    onPlayPath: (String, String, String, Float, Long) -> Unit,
     onToggleApprove: (SceneAudioEntity) -> Unit,
     onDeleteAudio: (SceneAudioEntity) -> Unit
 ) {
-    val voices = naraSchemaInfo?.availableVoices ?: NaraMiniTtsProvider.DEFAULT_NARA_VOICES
+    val activeStatus = engineStatuses.firstOrNull { it.engine == activeEngine }
+    val voices = when {
+        activeEngine == TtsEngineType.NARA_MINI_V1 && naraSchemaInfo != null ->
+            naraSchemaInfo.availableVoices
+        activeStatus != null -> activeStatus.availableVoices
+        else -> activeEngine.defaultVoices
+    }
+    var quickTestText by remember {
+        mutableStateOf("မင်္ဂလာပါ၊ ရုပ်ရှင်ဇာတ်လမ်း အသံစမ်းသပ်ချက် ဖြစ်ပါသည်။")
+    }
+    var f5TranscriptInput by remember(multiTtsSettings.f5ReferenceTranscript) {
+        mutableStateOf(multiTtsSettings.f5ReferenceTranscript)
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -407,50 +494,138 @@ private fun MyanmarTtsTab(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Nara Mini V1 — Myanmar TTS",
+                                text = "Myanmar TTS Engine Selector (5 Free Engines)",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = StudioGold
                             )
                             Text(
-                                text = "YeeNyunn/nara-mini-v1 • Gradio API Schema Verified",
+                                text = "Default: ${multiTtsSettings.defaultEngine.shortName} -> Free Backup: ${multiTtsSettings.backupEngine.shortName}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        if (naraSchemaInfo != null) {
-                            StudioStatusPill(
-                                text = if (naraSchemaInfo.isReachable) "Online" else "Offline/Error",
-                                tint = if (naraSchemaInfo.isReachable) StudioSuccess else StudioError
+                        StudioOutlinedGoldButton(
+                            text = if (isCheckingEngines) "Checking..." else "Check All 5",
+                            enabled = !isCheckingEngines,
+                            icon = Icons.Filled.Refresh,
+                            onClick = onInspectAllEngines,
+                            modifier = Modifier.testTag("check_all_tts_engines_btn")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TtsEngineType.entries.forEach { engine ->
+                            val status = engineStatuses.firstOrNull { it.engine == engine }
+                            val isBlocked = engine == TtsEngineType.F5_MYANMAR_TTS && policySettings.commercialUseMode
+                            val badge = when {
+                                isBlocked -> " [Blocked]"
+                                status?.isAvailable == true -> " [Online]"
+                                status != null -> " [Offline]"
+                                else -> ""
+                            }
+                            FilterChip(
+                                selected = activeEngine == engine,
+                                onClick = { onSelectEngine(engine) },
+                                label = { Text("${engine.shortName}$badge") },
+                                modifier = Modifier.testTag("select_tts_engine_${engine.id.lowercase()}"),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.primary
+                                )
                             )
                         }
                     }
 
-                    StudioOutlinedGoldButton(
-                        text = if (isCheckingSchema) "Inspecting /gradio_api/info..." else "Verify Live TTS Schema",
-                        enabled = !isCheckingSchema,
-                        onClick = onInspectSchema,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("verify_nara_schema_btn")
-                    )
-
-                    if (naraSchemaInfo != null) {
-                        Text(
-                            text = naraSchemaInfo.diagnosticMessage,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (naraSchemaInfo.isReachable) StudioSuccess else StudioError
+                    val engineBlocked = activeEngine == TtsEngineType.F5_MYANMAR_TTS && policySettings.commercialUseMode
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(activeEngine.displayName, style = MaterialTheme.typography.titleSmall)
+                        StudioStatusPill(
+                            text = when {
+                                engineBlocked -> "Commercial Blocked"
+                                activeStatus?.isAvailable == true -> activeStatus.statusLabel
+                                activeStatus != null -> activeStatus.statusLabel
+                                else -> "Tap Check All 5"
+                            },
+                            tint = when {
+                                engineBlocked || activeStatus?.isAvailable == false -> StudioError
+                                activeStatus?.isAvailable == true -> StudioSuccess
+                                else -> StudioWarning
+                            }
                         )
                     }
 
                     Text(
-                        text = "Voice Preset",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = StudioGold
+                        text = "${activeEngine.burmeseSupportNote}\n${activeEngine.executionModeNote}\nLicense: ${activeEngine.licenseNote}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (activeStatus != null) {
+                        Text(
+                            text = "${activeStatus.diagnosticMessage}${if (activeStatus.hardwareNote.isNotBlank()) "\n${activeStatus.hardwareNote}" else ""}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (activeStatus.isAvailable) StudioSuccess else StudioError
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StudioOutlinedGoldButton(
+                            text = if (multiTtsSettings.defaultEngine == activeEngine) "Default Active" else "Set Default",
+                            enabled = !engineBlocked && multiTtsSettings.defaultEngine != activeEngine,
+                            onClick = { onSetDefaultEngine(activeEngine) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        StudioOutlinedGoldButton(
+                            text = if (multiTtsSettings.backupEngine == activeEngine) "Backup Active" else "Set Backup",
+                            enabled = !engineBlocked && multiTtsSettings.backupEngine != activeEngine,
+                            onClick = { onSetBackupEngine(activeEngine) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    if (activeEngine == TtsEngineType.MYANMAR_TTS_LOCAL || activeEngine == TtsEngineType.F5_MYANMAR_TTS) {
+                        val isDl = downloadingModelEngine == activeEngine
+                        StudioOutlinedGoldButton(
+                            text = if (isDl) "Downloading Weights..." else "Download HF Model Weights (~${activeEngine.estimatedModelSizeMb} MB)",
+                            enabled = !isDl && downloadingModelEngine == null,
+                            icon = Icons.Filled.CloudDownload,
+                            onClick = { onDownloadWeights(activeEngine) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    if (activeEngine == TtsEngineType.F5_MYANMAR_TTS) {
+                        OutlinedTextField(
+                            value = f5TranscriptInput,
+                            onValueChange = {
+                                f5TranscriptInput = it
+                                onUpdateF5Transcript(it)
+                            },
+                            label = { Text("F5 Reference Audio Transcript (Burmese)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        StudioOutlinedGoldButton(
+                            text = if (multiTtsSettings.f5ReferenceAudioPath.isBlank()) {
+                                "Pick 3-6s Voice Reference Audio"
+                            } else {
+                                "Ref Audio Ready (${multiTtsSettings.f5ReferenceAudioPath.substringAfterLast("/")})"
+                            },
+                            icon = Icons.Filled.Upload,
+                            onClick = onPickF5RefAudio,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Text("Voice Options", style = MaterialTheme.typography.labelMedium, color = StudioGold)
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         voices.forEach { voice ->
@@ -463,6 +638,41 @@ private fun MyanmarTtsTab(
                                     selectedLabelColor = MaterialTheme.colorScheme.primary
                                 )
                             )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = quickTestText,
+                        onValueChange = { quickTestText = it },
+                        label = { Text("Single-Engine Test Sentence") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    StudioGoldButton(
+                        text = if (ttsGeneratingSceneId == "test_${activeEngine.id}") "Testing ${activeEngine.shortName}..." else "Generate Test Voice",
+                        enabled = quickTestText.isNotBlank() && !engineBlocked && ttsGeneratingSceneId == null,
+                        onClick = { onTestEngine(activeEngine, quickTestText, selectedVoice) },
+                        modifier = Modifier.fillMaxWidth().testTag("test_selected_tts_engine_btn")
+                    )
+
+                    ttsTestResult?.let { (testedEngine, res) ->
+                        res.onSuccess { out ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = {
+                                    onPlayPath("test_orig", "${testedEngine.shortName} Original", out.localAudioPath, 1f, out.actualDurationMs)
+                                }) {
+                                    Icon(Icons.Filled.PlayArrow, null, tint = StudioGold)
+                                    Text("Original (${formatAudioSec(out.actualDurationMs)})", color = StudioGold)
+                                }
+                                out.processedAudioPath?.let { normPath ->
+                                    TextButton(onClick = {
+                                        onPlayPath("test_norm", "${testedEngine.shortName} 48kHz Norm", normPath, 1f, out.actualDurationMs)
+                                    }) {
+                                        Icon(Icons.Filled.PlayArrow, null, tint = StudioSuccess)
+                                        Text("48kHz Norm WAV", color = StudioSuccess)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -518,7 +728,7 @@ private fun MyanmarTtsTab(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), color = StudioGold)
-                            Text("Synthesizing via Nara Mini V1...", style = MaterialTheme.typography.bodySmall, color = StudioGold)
+                            Text("Synthesizing via ${activeEngine.shortName} (with free backup)...", style = MaterialTheme.typography.bodySmall, color = StudioGold)
                         }
                     }
 
@@ -527,7 +737,7 @@ private fun MyanmarTtsTab(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         StudioGoldButton(
-                            text = if (audio == null) "Generate Voice" else "Regenerate",
+                            text = if (audio == null) "Generate (${activeEngine.shortName})" else "Regenerate",
                             icon = Icons.Filled.RecordVoiceOver,
                             enabled = editableText.isNotBlank() && !isGenerating,
                             onClick = {
@@ -560,7 +770,7 @@ private fun MyanmarTtsTab(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "Actual Duration: ${formatSec(audio.actualDurationMs)} (${audio.voiceId})",
+                                        text = "Actual: ${formatAudioSec(audio.actualDurationMs)} (${audio.voiceId})",
                                         style = MaterialTheme.typography.labelLarge,
                                         color = StudioSuccess
                                     )
@@ -570,7 +780,7 @@ private fun MyanmarTtsTab(
                                     )
                                 }
                                 Text(
-                                    text = "Timeline: ${formatSec(audio.audioStartTimeMs)} → ${formatSec(audio.audioEndTimeMs)} • ${audio.providerUsed}",
+                                    text = "Timeline: ${formatAudioSec(audio.audioStartTimeMs)} → ${formatAudioSec(audio.audioEndTimeMs)} • ${audio.providerUsed}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -578,10 +788,21 @@ private fun MyanmarTtsTab(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    TextButton(onClick = { onPlayAudio(audio) }) {
-                                        Icon(Icons.Filled.PlayArrow, null, tint = StudioGold)
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Preview Audio", color = StudioGold)
+                                    Row {
+                                        TextButton(onClick = {
+                                            onPlayPath(audio.id, "Original (${audio.voiceId})", audio.localAudioPath, audio.volume, audio.actualDurationMs)
+                                        }) {
+                                            Icon(Icons.Filled.PlayArrow, null, tint = StudioGold)
+                                            Text("Original", color = StudioGold)
+                                        }
+                                        audio.processedAudioPath?.let { normPath ->
+                                            TextButton(onClick = {
+                                                onPlayPath("${audio.id}_norm", "48kHz Norm (${audio.voiceId})", normPath, audio.volume, audio.actualDurationMs)
+                                            }) {
+                                                Icon(Icons.Filled.PlayArrow, null, tint = StudioSuccess)
+                                                Text("48kHz Norm", color = StudioSuccess)
+                                            }
+                                        }
                                     }
                                     Row {
                                         IconButton(onClick = { onToggleApprove(audio) }) {
@@ -603,408 +824,4 @@ private fun MyanmarTtsTab(
             }
         }
     }
-}
-
-@Composable
-private fun AudioMixerTab(
-    projectDetails: ProjectWithDetails,
-    builtInBgmPresets: List<StudioBuiltInAudioPreset>,
-    onAddBuiltInBgm: (StudioBuiltInAudioPreset) -> Unit,
-    onUploadUserBgm: () -> Unit,
-    onUpdateTrack: (AudioTrackEntity) -> Unit,
-    onDeleteTrack: (String) -> Unit,
-    onPlayTrack: (AudioTrackEntity) -> Unit,
-    onOpenAddSfxDialog: (SceneEntity) -> Unit,
-    onUpdateSfx: (SceneSoundEffectEntity) -> Unit,
-    onDeleteSfx: (String) -> Unit,
-    onPlaySfx: (SceneSoundEffectEntity) -> Unit,
-    onPlayMixedScene: (SceneEntity, SceneAudioEntity?, AudioTrackEntity?, List<SceneSoundEffectEntity>) -> Unit
-) {
-    val activeBgm = projectDetails.audioTracks.firstOrNull { it.isEnabled }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        // Background Music Track Section
-        item {
-            StudioCard(highlighted = true, modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Filled.MusicNote, null, tint = StudioGold)
-                        Text(
-                            text = "Background Music Track (Auto-Ducked under Narration)",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = StudioGold
-                        )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        builtInBgmPresets.forEach { preset ->
-                            StudioOutlinedGoldButton(
-                                text = "+ ${preset.title.substringBefore(" (")}",
-                                onClick = { onAddBuiltInBgm(preset) }
-                            )
-                        }
-                    }
-                    StudioGoldButton(
-                        text = "Upload User BGM (Audio File)",
-                        icon = Icons.Filled.Upload,
-                        onClick = onUploadUserBgm,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("upload_user_bgm_btn")
-                    )
-                }
-            }
-        }
-
-        items(projectDetails.audioTracks, key = { it.id }) { track ->
-            BgmTrackEditorCard(
-                track = track,
-                onPlay = { onPlayTrack(track) },
-                onUpdate = onUpdateTrack,
-                onDelete = { onDeleteTrack(track.id) }
-            )
-        }
-
-        // Scene Sound Effects & Mixed Preview Section
-        item {
-            Text(
-                text = "Scene SFX & Multi-Track Mix Preview",
-                style = MaterialTheme.typography.titleMedium,
-                color = StudioGold
-            )
-        }
-
-        items(projectDetails.orderedScenes, key = { it.id }) { scene ->
-            val narration = projectDetails.audioForScene(scene.id)
-            val sfxList = projectDetails.sfxForScene(scene.id)
-            StudioCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            CinemaBadgeText(text = "SCENE ${scene.sceneOrder.toString().padStart(2, '0')} • ${scene.durationSeconds}s")
-                            Text(scene.title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                        }
-                        StudioOutlinedGoldButton(
-                            text = "Play Mix",
-                            icon = Icons.Filled.GraphicEq,
-                            onClick = { onPlayMixedScene(scene, narration, activeBgm, sfxList) }
-                        )
-                    }
-
-                    sfxList.forEach { sfx ->
-                        SfxRowCard(
-                            sfx = sfx,
-                            onPlay = { onPlaySfx(sfx) },
-                            onUpdate = onUpdateSfx,
-                            onDelete = { onDeleteSfx(sfx.id) }
-                        )
-                    }
-
-                    TextButton(onClick = { onOpenAddSfxDialog(scene) }) {
-                        Icon(Icons.Filled.Add, null, tint = StudioGold, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Add Scene Sound Effect", color = StudioGold)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun BgmTrackEditorCard(
-    track: AudioTrackEntity,
-    onPlay: () -> Unit,
-    onUpdate: (AudioTrackEntity) -> Unit,
-    onDelete: () -> Unit
-) {
-    StudioCard(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(track.title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                    Text(
-                        text = "${track.sourceType} • ${formatSec(track.actualDurationMs)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = track.isEnabled,
-                    onCheckedChange = { onUpdate(track.copy(isEnabled = it)) }
-                )
-            }
-
-            Text(
-                text = "Volume: ${(track.volume * 100).toInt()}%",
-                style = MaterialTheme.typography.labelSmall,
-                color = StudioGold
-            )
-            Slider(
-                value = track.volume,
-                onValueChange = { onUpdate(track.copy(volume = it)) },
-                valueRange = 0f..1f,
-                colors = SliderDefaults.colors(thumbColor = StudioGold, activeTrackColor = StudioGold)
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Fade In: ${track.fadeInMs}ms", style = MaterialTheme.typography.labelSmall)
-                    Slider(
-                        value = track.fadeInMs.toFloat(),
-                        onValueChange = { onUpdate(track.copy(fadeInMs = it.toLong())) },
-                        valueRange = 0f..4000f,
-                        colors = SliderDefaults.colors(thumbColor = StudioGold, activeTrackColor = StudioGold)
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Fade Out: ${track.fadeOutMs}ms", style = MaterialTheme.typography.labelSmall)
-                    Slider(
-                        value = track.fadeOutMs.toFloat(),
-                        onValueChange = { onUpdate(track.copy(fadeOutMs = it.toLong())) },
-                        valueRange = 0f..4000f,
-                        colors = SliderDefaults.colors(thumbColor = StudioGold, activeTrackColor = StudioGold)
-                    )
-                }
-            }
-
-            val maxDur = track.actualDurationMs.coerceAtLeast(1000L).toFloat()
-            Text(
-                text = "Trim: ${formatSec(track.trimStartMs)} → ${formatSec(track.trimEndMs)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Slider(
-                value = track.trimStartMs.toFloat().coerceIn(0f, maxDur),
-                onValueChange = { v ->
-                    val newStart = v.toLong().coerceAtMost((track.trimEndMs - 500L).coerceAtLeast(0L))
-                    onUpdate(track.copy(trimStartMs = newStart))
-                },
-                valueRange = 0f..maxDur,
-                colors = SliderDefaults.colors(thumbColor = StudioGold, activeTrackColor = StudioGold)
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                TextButton(onClick = onPlay) {
-                    Icon(Icons.Filled.PlayArrow, null, tint = StudioGold)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Preview Track", color = StudioGold)
-                }
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Filled.Delete, contentDescription = "Delete Track", tint = StudioError)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SfxRowCard(
-    sfx: SceneSoundEffectEntity,
-    onPlay: () -> Unit,
-    onUpdate: (SceneSoundEffectEntity) -> Unit,
-    onDelete: () -> Unit
-) {
-    StudioCard(highlighted = sfx.isEnabled, modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(sfx.title, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-                    Text(
-                        text = "Offset: ${formatSec(sfx.offsetInSceneMs)} • Dur: ${formatSec(sfx.actualDurationMs)} • Vol: ${(sfx.volume * 100).toInt()}%",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onPlay) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = "Play SFX", tint = StudioGold)
-                    }
-                    Switch(
-                        checked = sfx.isEnabled,
-                        onCheckedChange = { onUpdate(sfx.copy(isEnabled = it)) }
-                    )
-                    IconButton(onClick = onDelete) {
-                        Icon(Icons.Filled.Delete, contentDescription = "Delete SFX", tint = StudioError)
-                    }
-                }
-            }
-            Slider(
-                value = sfx.volume,
-                onValueChange = { onUpdate(sfx.copy(volume = it)) },
-                valueRange = 0f..1f,
-                colors = SliderDefaults.colors(thumbColor = StudioGold, activeTrackColor = StudioGold)
-            )
-        }
-    }
-}
-
-@Composable
-private fun AudioSyncTab(
-    projectDetails: ProjectWithDetails,
-    onSynchronize: () -> Unit,
-    onPlayMixedScene: (SceneEntity, SceneAudioEntity?, AudioTrackEntity?, List<SceneSoundEffectEntity>) -> Unit
-) {
-    val activeBgm = projectDetails.audioTracks.firstOrNull { it.isEnabled }
-    val totalSceneDurationSec = projectDetails.orderedScenes.sumOf { it.durationSeconds }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            StudioCard(highlighted = true, modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "Audio Timeline Synchronization",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = StudioGold
-                    )
-                    Text(
-                        text = "Total Synchronized Duration: ${totalSceneDurationSec}s. If narration exceeds scene duration, scene duration automatically expands without speeding up speech.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    StudioGoldButton(
-                        text = "Synchronize Audio & Scene Timing",
-                        icon = Icons.Filled.Sync,
-                        onClick = onSynchronize,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("sync_audio_timeline_btn")
-                    )
-                }
-            }
-        }
-
-        items(projectDetails.orderedScenes, key = { it.id }) { scene ->
-            val audio = projectDetails.audioForScene(scene.id)
-            val sfxList = projectDetails.sfxForScene(scene.id)
-            StudioCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        CinemaBadgeText(text = "SCENE ${scene.sceneOrder.toString().padStart(2, '0')} • ${scene.durationSeconds}s")
-                        Text(scene.title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                        if (audio != null) {
-                            Text(
-                                text = "Narration: ${formatSec(audio.actualDurationMs)} (${formatSec(audio.audioStartTimeMs)} → ${formatSec(audio.audioEndTimeMs)})",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = StudioSuccess
-                            )
-                        } else {
-                            Text(
-                                text = "No narration generated yet",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = StudioWarning
-                            )
-                        }
-                        if (sfxList.isNotEmpty()) {
-                            Text(
-                                text = "${sfxList.size} SFX linked",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = StudioGold
-                            )
-                        }
-                    }
-                    IconButton(onClick = { onPlayMixedScene(scene, audio, activeBgm, sfxList) }) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = "Play Synced Scene", tint = StudioGold)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AddSfxDialog(
-    scene: SceneEntity,
-    presets: List<StudioBuiltInAudioPreset>,
-    onDismiss: () -> Unit,
-    onSelectPreset: (StudioBuiltInAudioPreset, Long) -> Unit,
-    onUploadCustomSfx: () -> Unit
-) {
-    var offsetSec by remember { mutableFloatStateOf(0f) }
-    val maxOffset = (scene.durationSeconds - 1).coerceAtLeast(1).toFloat()
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Add SFX • Scene ${scene.sceneOrder}") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Trigger Offset: ${String.format(Locale.US, "%.1fs", offsetSec)}")
-                Slider(
-                    value = offsetSec,
-                    onValueChange = { offsetSec = it },
-                    valueRange = 0f..maxOffset,
-                    colors = SliderDefaults.colors(thumbColor = StudioGold, activeTrackColor = StudioGold)
-                )
-                presets.forEach { preset ->
-                    StudioOutlinedGoldButton(
-                        text = preset.title,
-                        onClick = { onSelectPreset(preset, (offsetSec * 1000f).toLong()) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                StudioGoldButton(
-                    text = "Upload Custom SFX File",
-                    icon = Icons.Filled.Upload,
-                    onClick = onUploadCustomSfx,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
-        }
-    )
-}
-
-private fun formatSec(ms: Long): String {
-    val sec = ms / 1000.0
-    return String.format(Locale.US, "%.1fs", sec)
 }

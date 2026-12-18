@@ -91,10 +91,12 @@ fun CharacterStudioScreen(
     allProjects: List<ProjectWithDetails>,
     providerConfigs: List<ProviderConfigEntity>,
     imageProviderSettings: ImageProviderSettings,
+    isAiTaskRunning: Boolean = false,
     onSelectProject: (String) -> Unit,
     onCreateStory: () -> Unit,
     onNavigateModule: (StudioModuleTab) -> Unit,
     onSaveCharacter: (CharacterEntity) -> Unit,
+    onCreateCharacterWithAi: (String, String) -> Unit = { _, _ -> },
     onDeleteCharacter: (String) -> Unit,
     onGenerateCharacterReference: (String, CharacterEntity, CharacterReferenceType, String, ImageAspectRatio) -> Unit,
     onUploadCharacterReference: (String, String, CharacterReferenceType, Uri) -> Unit,
@@ -103,6 +105,7 @@ fun CharacterStudioScreen(
     onBack: () -> Unit
 ) {
     var editingCharacter by remember { mutableStateOf<CharacterEntity?>(null) }
+    var showAiCharDialog by remember { mutableStateOf(false) }
     var uploadTarget by remember { mutableStateOf<Pair<CharacterEntity, CharacterReferenceType>?>(null) }
     var previewImage by remember { mutableStateOf<CharacterImageEntity?>(null) }
 
@@ -191,28 +194,42 @@ fun CharacterStudioScreen(
                     }
 
                     item {
-                        StudioOutlinedGoldButton(
-                            text = strings.addCharacter,
-                            icon = Icons.Filled.Add,
-                            onClick = {
-                                editingCharacter = CharacterEntity(
-                                    id = UUID.randomUUID().toString(),
-                                    projectId = projectDetails.project.id,
-                                    name = "",
-                                    role = "",
-                                    ageDescription = "",
-                                    appearance = "",
-                                    hairStyle = "",
-                                    clothing = "",
-                                    bodyFeatures = "",
-                                    personality = "",
-                                    voiceDescription = ""
-                                )
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("add_character_btn")
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            StudioOutlinedGoldButton(
+                                text = strings.addCharacter,
+                                icon = Icons.Filled.Add,
+                                onClick = {
+                                    editingCharacter = CharacterEntity(
+                                        id = UUID.randomUUID().toString(),
+                                        projectId = projectDetails.project.id,
+                                        name = "",
+                                        role = "",
+                                        ageDescription = "",
+                                        appearance = "",
+                                        hairStyle = "",
+                                        clothing = "",
+                                        bodyFeatures = "",
+                                        personality = "",
+                                        voiceDescription = ""
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("add_character_btn")
+                            )
+                            StudioOutlinedGoldButton(
+                                text = if (isAiTaskRunning) "Creating..." else strings.createCharacterAiBtn,
+                                enabled = !isAiTaskRunning,
+                                icon = Icons.Filled.AutoAwesome,
+                                onClick = { showAiCharDialog = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("ai_create_character_btn")
+                            )
+                        }
                     }
 
                     items(projectDetails.characters, key = { it.id }) { character ->
@@ -256,6 +273,37 @@ fun CharacterStudioScreen(
             onSave = { updated ->
                 onSaveCharacter(updated)
                 editingCharacter = null
+            }
+        )
+    }
+
+    if (showAiCharDialog && projectDetails != null) {
+        var concept by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAiCharDialog = false },
+            title = { Text(strings.createCharacterAiBtn) },
+            text = {
+                OutlinedTextField(
+                    value = concept,
+                    onValueChange = { concept = it },
+                    label = { Text("Character Concept (e.g., Mysterious Yangon antiquarian, mentor)") },
+                    minLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = concept.isNotBlank(),
+                    onClick = {
+                        onCreateCharacterWithAi(projectDetails.project.id, concept)
+                        showAiCharDialog = false
+                    }
+                ) {
+                    Text(strings.createCharacterAiBtn, color = StudioGold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAiCharDialog = false }) { Text(strings.cancel) }
             }
         )
     }

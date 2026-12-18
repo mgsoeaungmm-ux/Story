@@ -24,6 +24,7 @@ import com.example.data.local.entity.SceneTimelineConfigEntity
 import com.example.data.local.entity.StoryEntity
 import com.example.data.local.entity.SubtitlePosition
 import com.example.data.local.entity.SubtitleSegmentEntity
+import com.example.data.local.entity.VoiceComparisonEntryEntity
 import com.example.data.local.relation.ProjectWithDetails
 import com.example.data.media.DeviceCapabilityInspector
 import com.example.data.media.DeviceCapabilityReport
@@ -32,13 +33,20 @@ import com.example.data.media.ExportResolutionPreset
 import com.example.data.media.MixerPlaybackState
 import com.example.data.media.StudioBuiltInAudioPreset
 import com.example.data.security.ImageProviderSettings
+import com.example.data.security.MultiTtsSettings
+import com.example.data.security.ProviderPolicySettings
 import com.example.domain.model.AiProviderType
+import com.example.domain.model.CloudflareModelCatalogItem
 import com.example.domain.model.GradioSchemaInfo
 import com.example.domain.model.ImageAspectRatio
 import com.example.domain.model.ImageProviderCheckResult
 import com.example.domain.model.ImageProviderType
 import com.example.domain.model.ProjectSortOption
+import com.example.domain.model.ProviderUsageSnapshot
 import com.example.domain.model.StoryGenerationRequest
+import com.example.domain.model.TtsEngineHealthStatus
+import com.example.domain.model.TtsEngineType
+import com.example.domain.model.TtsGenerationResult
 import com.example.domain.timeline.AssembledTimeline
 import com.example.domain.timeline.TimelineCalculationEngine
 import com.example.ui.strings.AppLanguage
@@ -96,6 +104,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     val imageProviderSettings: StateFlow<ImageProviderSettings> = repository.imageProviderSettings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ImageProviderSettings())
+
+    val providerPolicySettings: StateFlow<ProviderPolicySettings> = repository.providerPolicySettings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ProviderPolicySettings())
+
+    val usageSnapshot: StateFlow<ProviderUsageSnapshot> = repository.usageSnapshot
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ProviderUsageSnapshot())
+
+    val multiTtsSettings: StateFlow<MultiTtsSettings> = repository.multiTtsSettings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MultiTtsSettings())
 
     val allImageJobs: StateFlow<List<ImageGenerationJobEntity>> = repository.allImageJobs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -167,6 +184,33 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _ttsGeneratingSceneId = MutableStateFlow<String?>(null)
     val ttsGeneratingSceneId: StateFlow<String?> = _ttsGeneratingSceneId.asStateFlow()
+
+    private val _cloudflareCatalog = MutableStateFlow(CloudflareModelCatalogItem.OFFICIAL_BASELINE_MODELS)
+    val cloudflareCatalog: StateFlow<List<CloudflareModelCatalogItem>> = _cloudflareCatalog.asStateFlow()
+
+    private val _isRefreshingCloudflareCatalog = MutableStateFlow(false)
+    val isRefreshingCloudflareCatalog: StateFlow<Boolean> = _isRefreshingCloudflareCatalog.asStateFlow()
+
+    private val _cloudflareCatalogNote = MutableStateFlow<String?>(null)
+    val cloudflareCatalogNote: StateFlow<String?> = _cloudflareCatalogNote.asStateFlow()
+
+    private val _ttsEngineStatuses = MutableStateFlow<List<TtsEngineHealthStatus>>(emptyList())
+    val ttsEngineStatuses: StateFlow<List<TtsEngineHealthStatus>> = _ttsEngineStatuses.asStateFlow()
+
+    private val _isCheckingTtsEngines = MutableStateFlow(false)
+    val isCheckingTtsEngines: StateFlow<Boolean> = _isCheckingTtsEngines.asStateFlow()
+
+    private val _isComparingVoices = MutableStateFlow(false)
+    val isComparingVoices: StateFlow<Boolean> = _isComparingVoices.asStateFlow()
+
+    private val _downloadingModelEngine = MutableStateFlow<TtsEngineType?>(null)
+    val downloadingModelEngine: StateFlow<TtsEngineType?> = _downloadingModelEngine.asStateFlow()
+
+    private val _ttsTestResult = MutableStateFlow<Pair<TtsEngineType, Result<TtsGenerationResult>>?>(null)
+    val ttsTestResult: StateFlow<Pair<TtsEngineType, Result<TtsGenerationResult>>?> = _ttsTestResult.asStateFlow()
+
+    private val _isAiTaskRunning = MutableStateFlow(false)
+    val isAiTaskRunning: StateFlow<Boolean> = _isAiTaskRunning.asStateFlow()
 
     fun observeProject(projectId: String): Flow<ProjectWithDetails?> =
         repository.observeProjectWithDetails(projectId)
@@ -267,8 +311,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         targetAudience: String,
         explicitProviderId: String?
     ) {
+        val policy = providerPolicySettings.value
+        if (explicitProviderId == AiProviderType.COHERE_TRIAL.id && policy.commercialUseMode) {
+            _generationState.value = GenerationUiState.Error(
+                message = "Cohere Trial API is Testing Only (Non-Commercial) and blocked while Commercial Mode is ON.",
+                missingKey = false
+            )
+            return
+        }
+        val hasCloudflareReady = configuredProviders.value[AiProviderType.CLOUDFLARE] == true &&
+            policy.cloudflareAccountId.isNotBlank()
+        val hasCohereReady = configuredProviders.value[AiProviderType.COHERE_TRIAL] == true &&
+            !policy.commercialUseMode &&
+            (policy.cohereTestingEnabled || explicitProviderId == AiProviderType.COHERE_TRIAL.id)
         val hasStoryKey = configuredProviders.value[AiProviderType.GROQ] == true ||
-            configuredProviders.value[AiProviderType.GEMINI] == true
+            hasCloudflareReady ||
+            hasCohereReady
         if (!hasStoryKey) {
             _generationState.value = GenerationUiState.Error(
                 message = strings.value.apiKeyRequiredBanner,
@@ -381,6 +439,62 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
             result.onSuccess {
                 _sceneActionMessage.value = "Scene regenerated with character consistency."
+            }
+        }
+    }
+
+    fun improveProjectStory(projectId: String, notes: String = "", explicitProviderId: String? = null) {
+        viewModelScope.launch {
+            _isAiTaskRunning.value = true
+            val result = repository.improveProjectStory(projectId, notes, explicitProviderId)
+            _isAiTaskRunning.value = false
+            result.onSuccess { story ->
+                _sceneActionMessage.value = "Story improved & saved as Version ${story.version} (${story.modelUsed})."
+            }
+            result.onFailure { err ->
+                _sceneActionMessage.value = err.message ?: "Story improvement failed."
+            }
+        }
+    }
+
+    fun generateAiCharacter(projectId: String, concept: String, explicitProviderId: String? = null) {
+        viewModelScope.launch {
+            _isAiTaskRunning.value = true
+            val result = repository.generateAiCharacter(projectId, concept, explicitProviderId)
+            _isAiTaskRunning.value = false
+            result.onSuccess { ch ->
+                _sceneActionMessage.value = "AI created character: ${ch.name} (${ch.role})."
+            }
+            result.onFailure { err ->
+                _sceneActionMessage.value = err.message ?: "AI character creation failed."
+            }
+        }
+    }
+
+    fun enhanceSceneDialogue(projectId: String, sceneId: String, notes: String = "", explicitProviderId: String? = null) {
+        viewModelScope.launch {
+            _regeneratingSceneId.value = sceneId
+            val result = repository.enhanceSceneDialogue(projectId, sceneId, notes, explicitProviderId)
+            _regeneratingSceneId.value = null
+            result.onSuccess { sc ->
+                _sceneActionMessage.value = "Enhanced dialogue & narration for Scene ${sc.sceneOrder}."
+            }
+            result.onFailure { err ->
+                _sceneActionMessage.value = err.message ?: "Dialogue enhancement failed."
+            }
+        }
+    }
+
+    fun generateAiImagePrompt(projectId: String, sceneId: String, notes: String = "", explicitProviderId: String? = null) {
+        viewModelScope.launch {
+            _regeneratingSceneId.value = sceneId
+            val result = repository.generateAiImagePrompt(projectId, sceneId, notes, explicitProviderId)
+            _regeneratingSceneId.value = null
+            result.onSuccess { sc ->
+                _sceneActionMessage.value = "AI generated cinematic image prompt for Scene ${sc.sceneOrder}."
+            }
+            result.onFailure { err ->
+                _sceneActionMessage.value = err.message ?: "AI image prompt generation failed."
             }
         }
     }
@@ -615,11 +729,94 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun inspectAllTtsEngines() {
+        viewModelScope.launch {
+            _isCheckingTtsEngines.value = true
+            _ttsEngineStatuses.value = repository.inspectAllTtsEngines()
+            _isCheckingTtsEngines.value = false
+        }
+    }
+
+    fun updateMultiTtsSettings(
+        defaultEngine: TtsEngineType? = null,
+        backupEngine: TtsEngineType? = null,
+        edgeBridgeUrl: String? = null,
+        myanmarTtsServerUrl: String? = null,
+        f5MyanmarServerUrl: String? = null,
+        f5ReferenceAudioPath: String? = null,
+        f5ReferenceTranscript: String? = null
+    ) {
+        viewModelScope.launch {
+            repository.updateMultiTtsSettings(
+                defaultEngine = defaultEngine,
+                backupEngine = backupEngine,
+                edgeBridgeUrl = edgeBridgeUrl,
+                myanmarTtsServerUrl = myanmarTtsServerUrl,
+                f5MyanmarServerUrl = f5MyanmarServerUrl,
+                f5ReferenceAudioPath = f5ReferenceAudioPath,
+                f5ReferenceTranscript = f5ReferenceTranscript
+            )
+        }
+    }
+
+    fun importF5ReferenceAudio(uri: Uri) {
+        viewModelScope.launch {
+            val res = repository.importF5ReferenceAudio(uri)
+            res.onSuccess { _sceneActionMessage.value = "F5 reference voice audio imported." }
+            res.onFailure { _sceneActionMessage.value = it.message ?: "Failed to import F5 reference audio." }
+        }
+    }
+
+    fun testSingleTtsEngine(engine: TtsEngineType, text: String, voiceId: String) {
+        viewModelScope.launch {
+            _ttsGeneratingSceneId.value = "test_${engine.id}"
+            val res = repository.testSingleTtsEngine(engine, text, voiceId)
+            _ttsGeneratingSceneId.value = null
+            _ttsTestResult.value = engine to res
+            res.onSuccess { out ->
+                _sceneActionMessage.value = "${engine.shortName} generated ${out.actualDurationMs / 1000.0}s audio in ${out.generationSpeedMs}ms."
+            }
+            res.onFailure { err ->
+                _sceneActionMessage.value = err.message ?: "${engine.shortName} test failed."
+            }
+        }
+    }
+
+    fun runVoiceComparisonBenchmark(projectId: String, testSentence: String) {
+        if (testSentence.isBlank()) {
+            _sceneActionMessage.value = "Enter a Burmese sentence to compare across all 5 TTS engines."
+            return
+        }
+        viewModelScope.launch {
+            _isComparingVoices.value = true
+            val results = repository.runVoiceComparisonBenchmark(projectId, testSentence)
+            _isComparingVoices.value = false
+            val succeeded = results.count { it.isSuccess }
+            _sceneActionMessage.value = "Voice Comparison finished: $succeeded / ${results.size} engine(s) succeeded."
+        }
+    }
+
+    fun updateVoiceComparisonRating(entry: VoiceComparisonEntryEntity) {
+        viewModelScope.launch { repository.updateVoiceComparisonRating(entry) }
+    }
+
+    fun downloadLocalTtsModelWeights(engine: TtsEngineType) {
+        viewModelScope.launch {
+            _downloadingModelEngine.value = engine
+            val res = repository.downloadLocalTtsModelWeights(engine)
+            _downloadingModelEngine.value = null
+            res.onSuccess { msg -> _sceneActionMessage.value = msg }
+            res.onFailure { err -> _sceneActionMessage.value = err.message ?: "Model weight download failed." }
+            inspectAllTtsEngines()
+        }
+    }
+
     fun generateMyanmarVoice(
         projectId: String,
         sceneId: String,
         narrationText: String,
-        voiceId: String
+        voiceId: String,
+        preferredEngine: TtsEngineType? = null
     ) {
         if (narrationText.isBlank()) {
             _sceneActionMessage.value = "Narration text cannot be empty."
@@ -627,7 +824,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         _ttsGeneratingSceneId.value = sceneId
         val req = OneTimeWorkRequestBuilder<TtsGenerationWorker>()
-            .setInputData(TtsGenerationWorker.buildInput(projectId, sceneId, narrationText, voiceId))
+            .setInputData(
+                TtsGenerationWorker.buildInput(
+                    projectId = projectId,
+                    sceneId = sceneId,
+                    narrationText = narrationText,
+                    voiceId = voiceId,
+                    engineId = preferredEngine?.id
+                )
+            )
             .build()
 
         workManager.enqueueUniqueWork(
@@ -643,7 +848,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     WorkInfo.State.SUCCEEDED -> {
                         _ttsGeneratingSceneId.value = null
                         val durMs = info.outputData.getLong(TtsGenerationWorker.KEY_DURATION_MS, 0L)
-                        _sceneActionMessage.value = "Myanmar voice generated (${durMs / 1000.0}s actual audio)."
+                        val engineUsed = info.outputData.getString(TtsGenerationWorker.KEY_ENGINE_USED)
+                        val fallbackNotice = info.outputData.getString(TtsGenerationWorker.KEY_FALLBACK_NOTICE)
+                        _sceneActionMessage.value = if (!fallbackNotice.isNullOrBlank()) {
+                            "$fallbackNotice (${durMs / 1000.0}s)"
+                        } else {
+                            "Myanmar voice generated via ${engineUsed ?: "TTS"} (${durMs / 1000.0}s actual audio)."
+                        }
                     }
                     WorkInfo.State.FAILED, WorkInfo.State.CANCELLED -> {
                         _ttsGeneratingSceneId.value = null
@@ -816,6 +1027,49 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateProviderModel(provider: AiProviderType, model: String) {
         viewModelScope.launch { repository.updateProviderModel(provider, model) }
+    }
+
+    fun updateProviderPolicySettings(
+        freeOnlyMode: Boolean? = null,
+        commercialUseMode: Boolean? = null,
+        cloudflareAccountId: String? = null,
+        cohereTestingEnabled: Boolean? = null
+    ) {
+        viewModelScope.launch {
+            repository.updateProviderPolicySettings(
+                freeOnlyMode = freeOnlyMode,
+                commercialUseMode = commercialUseMode,
+                cloudflareAccountId = cloudflareAccountId,
+                cohereTestingEnabled = cohereTestingEnabled
+            )
+            if (commercialUseMode == true) {
+                val curTts = multiTtsSettings.value
+                if (curTts.defaultEngine == TtsEngineType.F5_MYANMAR_TTS) {
+                    repository.updateMultiTtsSettings(defaultEngine = TtsEngineType.NARA_MINI_V1)
+                }
+                if (curTts.backupEngine == TtsEngineType.F5_MYANMAR_TTS) {
+                    repository.updateMultiTtsSettings(backupEngine = TtsEngineType.EDGE_TTS)
+                }
+                _sceneActionMessage.value = "Commercial Mode ON: Cohere Trial & F5-Myanmar-TTS (CC BY-NC 4.0) blocked."
+            }
+        }
+    }
+
+    fun refreshCloudflareCatalog() {
+        viewModelScope.launch {
+            _isRefreshingCloudflareCatalog.value = true
+            _cloudflareCatalogNote.value = null
+            val res = repository.fetchCloudflareDynamicModels()
+            _isRefreshingCloudflareCatalog.value = false
+            res.onSuccess { items ->
+                _cloudflareCatalog.value = items
+                val activeCount = items.count { !it.isDeprecatedRemoved && it.isFreePlanAvailable }
+                _cloudflareCatalogNote.value = "Live catalog synced: $activeCount Free-Plan model(s) active; Nemotron 3 120B flagged Deprecated/Removed (HTTP 410)."
+            }
+            res.onFailure { err ->
+                _cloudflareCatalogNote.value = err.message ?: "Could not fetch live catalog (showing verified baseline list)."
+            }
+        }
     }
 
     fun testProviderConnection(provider: AiProviderType, candidateKey: String?, model: String) {

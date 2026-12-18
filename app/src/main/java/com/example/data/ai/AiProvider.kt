@@ -1,11 +1,14 @@
 package com.example.data.ai
 
 import com.example.domain.model.AiProviderType
+import com.example.domain.model.CharacterIdentitySpec
 import com.example.domain.model.GeneratedCharacterDto
 import com.example.domain.model.GeneratedSceneDto
 import com.example.domain.model.GeneratedStoryPackage
+import com.example.domain.model.SceneImagePromptResult
 import com.example.domain.model.SceneRegenerationRequest
 import com.example.domain.model.StoryGenerationRequest
+import com.example.domain.model.StoryImprovementResult
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -13,21 +16,63 @@ interface AiProvider {
     val providerType: AiProviderType
     val supportsImageConditioning: Boolean
 
+    suspend fun completeJsonPrompt(
+        systemPrompt: String,
+        userPrompt: String,
+        apiKey: String,
+        model: String,
+        maxTokens: Int = 4096,
+        temperature: Double = 0.7,
+        accountId: String? = null
+    ): Result<String>
+
     suspend fun generateStoryPackage(
         request: StoryGenerationRequest,
         apiKey: String,
-        model: String
-    ): Result<GeneratedStoryPackage>
+        model: String,
+        accountId: String? = null
+    ): Result<GeneratedStoryPackage> {
+        return completeJsonPrompt(
+            systemPrompt = StoryPromptTemplates.buildStorySystemPrompt(),
+            userPrompt = StoryPromptTemplates.buildStoryUserPrompt(request),
+            apiKey = apiKey,
+            model = model,
+            maxTokens = 6000,
+            temperature = 0.75,
+            accountId = accountId
+        ).mapCatching { content ->
+            StoryJsonParser.parseStoryPackage(
+                rawText = content,
+                providerType = providerType,
+                modelUsed = model,
+                fallbackTitle = request.projectTitle
+            )
+        }
+    }
 
     suspend fun regenerateScene(
         request: SceneRegenerationRequest,
         apiKey: String,
-        model: String
-    ): Result<GeneratedSceneDto>
+        model: String,
+        accountId: String? = null
+    ): Result<GeneratedSceneDto> {
+        return completeJsonPrompt(
+            systemPrompt = StoryPromptTemplates.buildRegenerateSceneSystemPrompt(),
+            userPrompt = StoryPromptTemplates.buildRegenerateSceneUserPrompt(request),
+            apiKey = apiKey,
+            model = model,
+            maxTokens = 2048,
+            temperature = 0.7,
+            accountId = accountId
+        ).mapCatching { content ->
+            StoryJsonParser.parseSingleScene(content, request.targetSceneOrder)
+        }
+    }
 
     suspend fun validateApiKey(
         apiKey: String,
-        model: String
+        model: String,
+        accountId: String? = null
     ): Result<String>
 }
 
@@ -139,6 +184,111 @@ object StoryPromptTemplates {
             }
         """.trimIndent()
     }
+
+    fun buildImproveStoryUserPrompt(
+        title: String,
+        summary: String,
+        completeStory: String,
+        language: String,
+        style: String,
+        tone: String,
+        notes: String
+    ): String = """
+        Improve and polish this film story and script for dramatic depth, emotional clarity, and cinematic pacing in $language.
+        - Title: $title
+        - Style: $style | Tone: $tone
+        - Current Summary: $summary
+        - Current Complete Story: ${completeStory.take(3500)}
+        - Director Improvement Focus: ${notes.ifBlank { "Strengthen hooks, vivid visual imagery, and emotional arc." }}
+
+        Return strictly a JSON object:
+        {
+          "title": "string",
+          "summary": "string",
+          "completeStory": "string",
+          "improvementNotes": "string (1 sentence summary of improvements)"
+        }
+    """.trimIndent()
+
+    fun buildCreateCharacterUserPrompt(
+        storyTitle: String,
+        storySummary: String,
+        genre: String,
+        language: String,
+        concept: String,
+        existingNames: List<String>
+    ): String = """
+        Create a richly detailed Character Bible profile for "$storyTitle" ($genre, language: $language).
+        - Story Summary: ${storySummary.take(1200)}
+        - Existing Characters (avoid duplicating names): ${existingNames.joinToString(", ").ifBlank { "None" }}
+        - Character Concept Brief: ${concept.ifBlank { "Create a compelling character who deepens the story's conflict." }}
+
+        Return strictly a JSON object:
+        {
+          "name": "string",
+          "role": "string",
+          "ageDescription": "string",
+          "appearance": "string (distinct English visual traits for image generation)",
+          "hairStyle": "string (English)",
+          "clothing": "string (English)",
+          "bodyFeatures": "string (English)",
+          "personality": "string",
+          "voiceDescription": "string"
+        }
+    """.trimIndent()
+
+    fun buildEnhanceDialogueUserPrompt(
+        storyTitle: String,
+        sceneTitle: String,
+        narration: String,
+        currentDialogue: String,
+        language: String,
+        tone: String,
+        characters: List<CharacterIdentitySpec>,
+        directorNotes: String
+    ): String = """
+        Enhance and dramatize the dialogue & narration rhythm for Scene "$sceneTitle" in "$storyTitle".
+        - Language: $language | Tone: $tone
+        - Narration: $narration
+        - Current Dialogue: $currentDialogue
+        - Cast: ${characters.joinToString("; ") { "${it.name} (${it.personality}, voice=${it.voiceDescription})" }}
+        - Notes: ${directorNotes.ifBlank { "Natural spoken rhythm suitable for Myanmar/English voice acting." }}
+
+        Return strictly a JSON object:
+        {
+          "narration": "string (in $language)",
+          "dialogue": "string (formatted 'Character: line', in $language)"
+        }
+    """.trimIndent()
+
+    fun buildImagePromptUserPrompt(
+        sceneTitle: String,
+        environment: String,
+        mood: String,
+        cameraAngle: String,
+        narration: String,
+        visualStyle: String,
+        characters: List<CharacterIdentitySpec>,
+        notes: String
+    ): String = """
+        Craft a production-grade cinematic English image generation prompt + negative prompt for a 9:16 keyframe.
+        - Visual Style: $visualStyle
+        - Scene: $sceneTitle
+        - Environment: $environment
+        - Mood/Lighting: $mood
+        - Camera Angle: $cameraAngle
+        - Action/Narration: $narration
+        - Characters in frame: ${characters.joinToString(" | ") { "${it.name}: ${it.ageDescription}, ${it.appearance}, hair=${it.hairStyle}, wearing ${it.clothing}" }}
+        - Extra Direction: ${notes.ifBlank { "Photorealistic film still, 35mm anamorphic lens bokeh, dramatic gold rim lighting." }}
+
+        Return strictly a JSON object:
+        {
+          "imagePrompt": "string (detailed English cinematic visual prompt)",
+          "negativePrompt": "string (English negative prompt)",
+          "cameraAngle": "string",
+          "mood": "string"
+        }
+    """.trimIndent()
 }
 
 object StoryJsonParser {
@@ -167,17 +317,7 @@ object StoryJsonParser {
         val charactersArray = json.optJSONArray("characters") ?: JSONArray()
         val characters = (0 until charactersArray.length()).mapNotNull { i ->
             val obj = charactersArray.optJSONObject(i) ?: return@mapNotNull null
-            GeneratedCharacterDto(
-                name = obj.optString("name", "Character ${i + 1}").trim(),
-                role = obj.optString("role", "Supporting").trim(),
-                ageDescription = obj.optString("ageDescription", "").trim(),
-                appearance = obj.optString("appearance", "").trim(),
-                hairStyle = obj.optString("hairStyle", "").trim(),
-                clothing = obj.optString("clothing", "").trim(),
-                bodyFeatures = obj.optString("bodyFeatures", "").trim(),
-                personality = obj.optString("personality", "").trim(),
-                voiceDescription = obj.optString("voiceDescription", "").trim()
-            )
+            parseCharacterObject(obj, i + 1)
         }
 
         val scenesArray = json.optJSONArray("scenes") ?: JSONArray()
@@ -198,10 +338,69 @@ object StoryJsonParser {
         )
     }
 
+    fun parseSingleCharacter(rawText: String): GeneratedCharacterDto {
+        val json = extractJsonObject(rawText)
+        return parseCharacterObject(json, 1)
+    }
+
+    fun parseStoryImprovement(
+        rawText: String,
+        providerType: AiProviderType,
+        modelUsed: String,
+        fallbackTitle: String
+    ): StoryImprovementResult {
+        val json = extractJsonObject(rawText)
+        return StoryImprovementResult(
+            title = json.optString("title", fallbackTitle).ifBlank { fallbackTitle }.trim(),
+            summary = json.optString("summary", "").trim(),
+            completeStory = json.optString("completeStory", "").trim(),
+            improvementNotes = json.optString("improvementNotes", "Story polished by ${providerType.displayName}.").trim(),
+            providerUsed = providerType,
+            modelUsed = modelUsed
+        )
+    }
+
+    fun parseDialogueEnhancement(rawText: String): Pair<String, String> {
+        val json = extractJsonObject(rawText)
+        return json.optString("narration", "").trim() to json.optString("dialogue", "").trim()
+    }
+
+    fun parseImagePromptResult(
+        rawText: String,
+        providerType: AiProviderType,
+        fallbackAngle: String,
+        fallbackMood: String
+    ): SceneImagePromptResult {
+        val json = extractJsonObject(rawText)
+        return SceneImagePromptResult(
+            imagePrompt = json.optString("imagePrompt", "").trim(),
+            negativePrompt = json.optString(
+                "negativePrompt",
+                "blurry, deformed anatomy, inconsistent face, watermark, text overlay"
+            ).trim(),
+            cameraAngle = json.optString("cameraAngle", fallbackAngle).ifBlank { fallbackAngle }.trim(),
+            mood = json.optString("mood", fallbackMood).ifBlank { fallbackMood }.trim(),
+            providerUsed = providerType
+        )
+    }
+
     fun parseSingleScene(rawText: String, defaultOrder: Int): GeneratedSceneDto {
         val json = extractJsonObject(rawText)
         return parseSceneObject(json, defaultOrder)
     }
+
+    private fun parseCharacterObject(obj: JSONObject, index: Int): GeneratedCharacterDto =
+        GeneratedCharacterDto(
+            name = obj.optString("name", "Character $index").trim(),
+            role = obj.optString("role", "Supporting").trim(),
+            ageDescription = obj.optString("ageDescription", "").trim(),
+            appearance = obj.optString("appearance", "").trim(),
+            hairStyle = obj.optString("hairStyle", "").trim(),
+            clothing = obj.optString("clothing", "").trim(),
+            bodyFeatures = obj.optString("bodyFeatures", "").trim(),
+            personality = obj.optString("personality", "").trim(),
+            voiceDescription = obj.optString("voiceDescription", "").trim()
+        )
 
     private fun parseSceneObject(obj: JSONObject, defaultOrder: Int): GeneratedSceneDto {
         val charNamesArray = obj.optJSONArray("characterNames") ?: JSONArray()

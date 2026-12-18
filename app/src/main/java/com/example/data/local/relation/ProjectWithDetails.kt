@@ -77,7 +77,12 @@ data class ProjectWithDetails(
         parentColumn = "id",
         entityColumn = "projectId"
     )
-    val renderJobs: List<RenderJobEntity> = emptyList()
+    val renderJobs: List<RenderJobEntity> = emptyList(),
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "projectId"
+    )
+    val voiceComparisons: List<com.example.data.local.entity.VoiceComparisonEntryEntity> = emptyList()
 ) {
     val currentStory: StoryEntity?
         get() = stories.firstOrNull { it.isCurrent } ?: stories.maxByOrNull { it.version }

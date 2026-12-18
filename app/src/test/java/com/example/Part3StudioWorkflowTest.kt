@@ -292,9 +292,13 @@ class Part3StudioWorkflowTest {
         )
         helper.writableDatabase.close()
 
-        // 2. Open with Room v3 + MIGRATION_1_2 + MIGRATION_2_3
+        // 2. Open with Room v4 + MIGRATION_1_2 + MIGRATION_2_3 + MIGRATION_3_4
         val migratedDb = Room.databaseBuilder(context, StudioDatabase::class.java, dbFile.name)
-            .addMigrations(StudioDatabase.MIGRATION_1_2, StudioDatabase.MIGRATION_2_3)
+            .addMigrations(
+                StudioDatabase.MIGRATION_1_2,
+                StudioDatabase.MIGRATION_2_3,
+                StudioDatabase.MIGRATION_3_4
+            )
             .allowMainThreadQueries()
             .build()
         try {

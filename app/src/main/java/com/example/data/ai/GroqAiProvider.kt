@@ -1,10 +1,6 @@
 package com.example.data.ai
 
 import com.example.domain.model.AiProviderType
-import com.example.domain.model.GeneratedSceneDto
-import com.example.domain.model.GeneratedStoryPackage
-import com.example.domain.model.SceneRegenerationRequest
-import com.example.domain.model.StoryGenerationRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import retrofit2.HttpException
@@ -16,49 +12,42 @@ class GroqAiProvider(
     override val providerType: AiProviderType = AiProviderType.GROQ
     override val supportsImageConditioning: Boolean = false
 
-    override suspend fun generateStoryPackage(
-        request: StoryGenerationRequest,
+    override suspend fun completeJsonPrompt(
+        systemPrompt: String,
+        userPrompt: String,
         apiKey: String,
-        model: String
-    ): Result<GeneratedStoryPackage> = withContext(Dispatchers.IO) {
+        model: String,
+        maxTokens: Int,
+        temperature: Double,
+        accountId: String?
+    ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val response = service.createChatCompletion(
                 bearerAuth = "Bearer ${apiKey.trim()}",
                 request = GroqChatRequest(
                     model = model,
                     messages = listOf(
-                        GroqChatMessage(
-                            role = "system",
-                            content = StoryPromptTemplates.buildStorySystemPrompt()
-                        ),
-                        GroqChatMessage(
-                            role = "user",
-                            content = StoryPromptTemplates.buildStoryUserPrompt(request)
-                        )
+                        GroqChatMessage(role = "system", content = systemPrompt),
+                        GroqChatMessage(role = "user", content = userPrompt)
                     ),
-                    temperature = 0.75,
-                    maxTokens = 6000,
+                    temperature = temperature,
+                    maxTokens = maxTokens,
                     responseFormat = GroqResponseFormat("json_object")
                 )
             )
-            val content = response.choices.firstOrNull()?.message?.content
+            response.choices.firstOrNull()?.message?.content
+                ?.takeIf { it.isNotBlank() }
                 ?: throw IllegalStateException("Groq returned an empty response.")
-            StoryJsonParser.parseStoryPackage(
-                rawText = content,
-                providerType = AiProviderType.GROQ,
-                modelUsed = model,
-                fallbackTitle = request.projectTitle
-            )
         }.recoverCatching { throwable ->
             throw mapReadableError("Groq API", throwable)
         }
     }
 
-    override suspend fun regenerateScene(
-        request: SceneRegenerationRequest,
+    override suspend fun validateApiKey(
         apiKey: String,
-        model: String
-    ): Result<GeneratedSceneDto> = withContext(Dispatchers.IO) {
+        model: String,
+        accountId: String?
+    ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val response = service.createChatCompletion(
                 bearerAuth = "Bearer ${apiKey.trim()}",
@@ -66,53 +55,23 @@ class GroqAiProvider(
                     model = model,
                     messages = listOf(
                         GroqChatMessage(
-                            role = "system",
-                            content = StoryPromptTemplates.buildRegenerateSceneSystemPrompt()
-                        ),
-                        GroqChatMessage(
                             role = "user",
-                            content = StoryPromptTemplates.buildRegenerateSceneUserPrompt(request)
+                            content = """Respond strictly with JSON {"status":"ok"}"""
                         )
                     ),
-                    temperature = 0.7,
-                    maxTokens = 2048,
+                    temperature = 0.0,
+                    maxTokens = 32,
                     responseFormat = GroqResponseFormat("json_object")
                 )
             )
-            val content = response.choices.firstOrNull()?.message?.content
-                ?: throw IllegalStateException("Groq returned an empty scene response.")
-            StoryJsonParser.parseSingleScene(content, request.targetSceneOrder)
+            if (response.choices.isEmpty()) {
+                throw IllegalStateException("No response choices from Groq.")
+            }
+            "Connected to Groq ($model)"
         }.recoverCatching { throwable ->
             throw mapReadableError("Groq API", throwable)
         }
     }
-
-    override suspend fun validateApiKey(apiKey: String, model: String): Result<String> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val response = service.createChatCompletion(
-                    bearerAuth = "Bearer ${apiKey.trim()}",
-                    request = GroqChatRequest(
-                        model = model,
-                        messages = listOf(
-                            GroqChatMessage(
-                                role = "user",
-                                content = """Respond strictly with JSON {"status":"ok"}"""
-                            )
-                        ),
-                        temperature = 0.0,
-                        maxTokens = 32,
-                        responseFormat = GroqResponseFormat("json_object")
-                    )
-                )
-                if (response.choices.isEmpty()) {
-                    throw IllegalStateException("No response choices from Groq.")
-                }
-                "Connected to Groq ($model)"
-            }.recoverCatching { throwable ->
-                throw mapReadableError("Groq API", throwable)
-            }
-        }
 }
 
 internal fun mapReadableError(providerName: String, error: Throwable): Exception {
@@ -120,8 +79,9 @@ internal fun mapReadableError(providerName: String, error: Throwable): Exception
         is HttpException -> {
             val code = error.code()
             val detail = when (code) {
-                401, 403 -> "Authentication failed ($code). Please verify your $providerName key in Settings."
-                429 -> "$providerName rate limit exceeded (429). Please wait a moment and try again."
+                401, 403 -> "Authentication failed ($code). Please verify your $providerName credentials in Settings."
+                410 -> "$providerName model has been deprecated or removed (HTTP 410 Gone). Switch to an active free model."
+                429 -> "$providerName rate or free-quota limit exceeded (429). Please wait or switch backup provider."
                 400 -> "$providerName rejected the request format (400). Check selected model."
                 else -> "$providerName HTTP error ($code)."
             }

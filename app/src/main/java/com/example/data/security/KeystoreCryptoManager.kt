@@ -10,7 +10,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-class KeystoreCryptoManager(
+open class KeystoreCryptoManager(
     private val keyAlias: String = DEFAULT_KEY_ALIAS
 ) {
     private val keyStore: KeyStore? by lazy {
@@ -41,7 +41,7 @@ class KeystoreCryptoManager(
         return keyGenerator.generateKey()
     }
 
-    fun encrypt(plainText: String): String? {
+    open fun encrypt(plainText: String): String? {
         return runCatching {
             val secretKey = getOrCreateSecretKey() ?: return null
             val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -54,7 +54,7 @@ class KeystoreCryptoManager(
         }.getOrNull()
     }
 
-    fun decrypt(payload: String): String? {
+    open fun decrypt(payload: String): String? {
         return runCatching {
             val secretKey = getOrCreateSecretKey() ?: return null
             val parts = payload.split(":")

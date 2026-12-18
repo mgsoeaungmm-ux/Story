@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.local.entity.ProviderConfigEntity
+import com.example.data.security.ProviderPolicySettings
 import com.example.domain.model.AiProviderType
 import com.example.ui.components.StudioCard
 import com.example.ui.components.StudioGoldButton
@@ -56,6 +57,7 @@ fun CreateStoryScreen(
     existingProjectId: String?,
     providerConfigs: List<ProviderConfigEntity>,
     configuredProviders: Map<AiProviderType, Boolean>,
+    policySettings: ProviderPolicySettings = ProviderPolicySettings(),
     generationState: GenerationUiState,
     onGenerateStory: (
         projectId: String?,
@@ -98,7 +100,12 @@ fun CreateStoryScreen(
         }
     }
 
-    val hasAnyKey = configuredProviders.values.any { it }
+    val storyConfigs = remember(providerConfigs) {
+        providerConfigs.filter { AiProviderType.fromId(it.providerId).isStoryTextProvider }
+    }
+    val hasAnyKey = configuredProviders[AiProviderType.GROQ] == true ||
+        (configuredProviders[AiProviderType.CLOUDFLARE] == true && policySettings.cloudflareAccountId.isNotBlank()) ||
+        (configuredProviders[AiProviderType.COHERE_TRIAL] == true && !policySettings.commercialUseMode)
 
     Box(
         modifier = Modifier
@@ -293,21 +300,31 @@ fun CreateStoryScreen(
                         FilterChip(
                             selected = selectedProviderId == null,
                             onClick = { selectedProviderId = null },
-                            label = { Text("Auto (${providerConfigs.firstOrNull { it.isPrimary }?.displayName ?: "Primary"})") },
+                            label = { Text("Auto (${storyConfigs.firstOrNull { it.isPrimary }?.displayName ?: "Groq Primary"})") },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                                 selectedLabelColor = MaterialTheme.colorScheme.primary
                             )
                         )
-                        providerConfigs.forEach { cfg ->
+                        storyConfigs.forEach { cfg ->
                             val type = AiProviderType.fromId(cfg.providerId)
-                            val ready = configuredProviders[type] == true
+                            val blockedByCommercial = type == AiProviderType.COHERE_TRIAL && policySettings.commercialUseMode
+                            val ready = when (type) {
+                                AiProviderType.CLOUDFLARE -> configuredProviders[type] == true && policySettings.cloudflareAccountId.isNotBlank()
+                                AiProviderType.COHERE_TRIAL -> configuredProviders[type] == true && !blockedByCommercial
+                                else -> configuredProviders[type] == true
+                            }
+                            val statusTag = when {
+                                blockedByCommercial -> "Blocked: Commercial"
+                                ready -> "Ready"
+                                type == AiProviderType.CLOUDFLARE && configuredProviders[type] == true -> "Needs Account ID"
+                                else -> "No Key"
+                            }
                             FilterChip(
                                 selected = selectedProviderId == cfg.providerId,
+                                enabled = !blockedByCommercial,
                                 onClick = { selectedProviderId = cfg.providerId },
-                                label = {
-                                    Text("${type.displayName} (${if (ready) "Ready" else "No Key"})")
-                                },
+                                label = { Text("${type.displayName} ($statusTag)") },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                                     selectedLabelColor = MaterialTheme.colorScheme.primary

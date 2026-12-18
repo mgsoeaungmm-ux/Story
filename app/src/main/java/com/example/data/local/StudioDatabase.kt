@@ -20,6 +20,7 @@ import com.example.data.local.dao.SceneSfxDao
 import com.example.data.local.dao.StoryDao
 import com.example.data.local.dao.SubtitleDao
 import com.example.data.local.dao.TimelineConfigDao
+import com.example.data.local.dao.VoiceComparisonDao
 import com.example.data.local.entity.AudioTrackEntity
 import com.example.data.local.entity.CharacterEntity
 import com.example.data.local.entity.CharacterImageEntity
@@ -34,6 +35,7 @@ import com.example.data.local.entity.SceneSoundEffectEntity
 import com.example.data.local.entity.SceneTimelineConfigEntity
 import com.example.data.local.entity.StoryEntity
 import com.example.data.local.entity.SubtitleSegmentEntity
+import com.example.data.local.entity.VoiceComparisonEntryEntity
 import com.example.domain.model.AiProviderType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,9 +56,10 @@ import kotlinx.coroutines.launch
         SceneSoundEffectEntity::class,
         SceneTimelineConfigEntity::class,
         SubtitleSegmentEntity::class,
-        RenderJobEntity::class
+        RenderJobEntity::class,
+        VoiceComparisonEntryEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class StudioDatabase : RoomDatabase() {
@@ -74,6 +77,7 @@ abstract class StudioDatabase : RoomDatabase() {
     abstract fun timelineConfigDao(): TimelineConfigDao
     abstract fun subtitleDao(): SubtitleDao
     abstract fun renderJobDao(): RenderJobDao
+    abstract fun voiceComparisonDao(): VoiceComparisonDao
 
     companion object {
         private const val DB_NAME = "ai_story_studio.db"
@@ -322,6 +326,43 @@ abstract class StudioDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `scene_audio` ADD COLUMN `processedAudioPath` TEXT")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `voice_comparison_entries` (
+                        `id` TEXT NOT NULL PRIMARY KEY,
+                        `projectId` TEXT NOT NULL,
+                        `engineId` TEXT NOT NULL,
+                        `engineName` TEXT NOT NULL,
+                        `voiceId` TEXT NOT NULL,
+                        `testSentence` TEXT NOT NULL,
+                        `localAudioPath` TEXT,
+                        `processedAudioPath` TEXT,
+                        `actualDurationMs` INTEGER NOT NULL,
+                        `generationSpeedMs` INTEGER NOT NULL,
+                        `naturalnessRating` INTEGER NOT NULL,
+                        `pronunciationRating` INTEGER NOT NULL,
+                        `isFavorite` INTEGER NOT NULL,
+                        `networkDependency` TEXT NOT NULL,
+                        `memoryUsageNote` TEXT NOT NULL,
+                        `reliabilityNote` TEXT NOT NULL,
+                        `isSuccess` INTEGER NOT NULL,
+                        `errorDetails` TEXT,
+                        `createdAt` INTEGER NOT NULL,
+                        FOREIGN KEY(`projectId`) REFERENCES `projects`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_voice_comparison_entries_projectId` ON `voice_comparison_entries` (`projectId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_voice_comparison_entries_engineId` ON `voice_comparison_entries` (`engineId`)")
+
+                // Remove legacy Google/OpenRouter rows if upgrading from v3
+                db.execSQL("DELETE FROM `provider_configs` WHERE `providerId` IN ('GEMINI', 'OPENROUTER')")
+            }
+        }
+
         fun create(context: Context): StudioDatabase {
             lateinit var db: StudioDatabase
             db = Room.databaseBuilder(
@@ -329,10 +370,17 @@ abstract class StudioDatabase : RoomDatabase() {
                 StudioDatabase::class.java,
                 DB_NAME
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .addCallback(object : Callback() {
                     override fun onCreate(sqliteDb: SupportSQLiteDatabase) {
                         super.onCreate(sqliteDb)
+                        CoroutineScope(Dispatchers.IO).launch {
+                            seedDefaultProviders(db.providerConfigDao())
+                        }
+                    }
+
+                    override fun onOpen(sqliteDb: SupportSQLiteDatabase) {
+                        super.onOpen(sqliteDb)
                         CoroutineScope(Dispatchers.IO).launch {
                             seedDefaultProviders(db.providerConfigDao())
                         }
@@ -343,15 +391,25 @@ abstract class StudioDatabase : RoomDatabase() {
         }
 
         suspend fun seedDefaultProviders(dao: ProviderConfigDao) {
-            if (dao.getAllConfigs().isEmpty()) {
-                dao.insertConfigs(defaultProviderConfigs())
+            dao.deleteConfigById("GEMINI")
+            dao.deleteConfigById("OPENROUTER")
+
+            val existing = dao.getAllConfigs()
+            val byId = existing.associateBy { it.providerId }
+            val missing = defaultProviderConfigs().filter { it.providerId !in byId }
+            if (missing.isNotEmpty()) {
+                dao.insertConfigs(missing)
+            }
+            val currentAll = dao.getAllConfigs()
+            if (currentAll.isNotEmpty() && currentAll.none { it.isPrimary }) {
+                dao.setPrimaryProvider(AiProviderType.GROQ.id)
             }
         }
 
         fun defaultProviderConfigs(): List<ProviderConfigEntity> = listOf(
             ProviderConfigEntity(
                 providerId = AiProviderType.GROQ.id,
-                displayName = "Groq Cloud API",
+                displayName = "Groq API (Primary)",
                 baseUrl = "https://api.groq.com/openai/v1/",
                 selectedModel = "llama-3.3-70b-versatile",
                 isPrimary = true,
@@ -359,13 +417,22 @@ abstract class StudioDatabase : RoomDatabase() {
                 supportsVisionConditioning = false
             ),
             ProviderConfigEntity(
-                providerId = AiProviderType.GEMINI.id,
-                displayName = "Google Gemini API",
-                baseUrl = "https://generativelanguage.googleapis.com/",
-                selectedModel = "gemini-2.5-flash",
+                providerId = AiProviderType.CLOUDFLARE.id,
+                displayName = "Cloudflare Workers AI (Secondary)",
+                baseUrl = "https://api.cloudflare.com/client/v4/",
+                selectedModel = "@cf/zai-org/glm-4.7-flash",
                 isPrimary = false,
                 isEnabled = true,
-                supportsVisionConditioning = true
+                supportsVisionConditioning = false
+            ),
+            ProviderConfigEntity(
+                providerId = AiProviderType.COHERE_TRIAL.id,
+                displayName = "Cohere Trial API (Testing Only)",
+                baseUrl = "https://api.cohere.com/",
+                selectedModel = "command-a-03-2025",
+                isPrimary = false,
+                isEnabled = true,
+                supportsVisionConditioning = false
             )
         )
     }

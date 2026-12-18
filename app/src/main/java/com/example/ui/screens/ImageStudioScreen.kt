@@ -113,6 +113,7 @@ fun ImageStudioScreen(
     onDeleteSceneImage: (String) -> Unit,
     onCancelJob: (ImageGenerationJobEntity) -> Unit,
     onRetryJob: (ImageGenerationJobEntity) -> Unit,
+    onGenerateAiImagePrompt: (String, String) -> Unit = { _, _ -> },
     onShowMessage: (String) -> Unit,
     onBack: () -> Unit
 ) {
@@ -224,11 +225,7 @@ fun ImageStudioScreen(
                                     scene = scene,
                                     allCharacters = projectDetails.characters,
                                     visualStyle = projectDetails.project.style,
-                                    activeProvider = if (imageProviderSettings.activeProvider == ImageProviderType.MANUAL_UPLOAD) {
-                                        AiProviderType.GEMINI
-                                    } else {
-                                        AiProviderType.HUGGING_FACE
-                                    }
+                                    activeProvider = AiProviderType.HUGGING_FACE
                                 )
                             }
                             val candidates = projectDetails.imagesForScene(scene.id)
@@ -252,6 +249,9 @@ fun ImageStudioScreen(
                                 },
                                 onCustomGenerate = {
                                     promptEditorScene = scene to builtPrompt.positivePrompt
+                                },
+                                onAiRefinePrompt = {
+                                    onGenerateAiImagePrompt(projectDetails.project.id, scene.id)
                                 },
                                 onUpload = {
                                     uploadTarget = scene.id to null
@@ -571,6 +571,7 @@ private fun SceneImageProductionCard(
     strings: StudioStrings,
     onGenerate: () -> Unit,
     onCustomGenerate: () -> Unit,
+    onAiRefinePrompt: () -> Unit,
     onUpload: () -> Unit,
     onReplaceSelected: (SceneImageEntity) -> Unit,
     onSelectCandidate: (SceneImageEntity) -> Unit,
@@ -640,6 +641,9 @@ private fun SceneImageProductionCard(
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.weight(1f)
                 )
+                TextButton(onClick = onAiRefinePrompt) {
+                    Text(strings.generateImagePromptAiBtn, color = StudioGold)
+                }
                 IconButton(onClick = onCopyPrompt) {
                     Icon(Icons.Filled.ContentCopy, contentDescription = strings.copyPrompt, tint = StudioGold)
                 }

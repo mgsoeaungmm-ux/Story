@@ -73,24 +73,29 @@ fun StoryStudioScreen(
     projectDetails: ProjectWithDetails?,
     allProjects: List<ProjectWithDetails>,
     regeneratingSceneId: String?,
+    isAiTaskRunning: Boolean = false,
     onSelectProject: (String) -> Unit,
     onCreateStory: () -> Unit,
     onNavigateModule: (StudioModuleTab) -> Unit,
     onUpdateStory: (StoryEntity) -> Unit,
     onSaveSnapshot: (String) -> Unit,
     onRestoreVersion: (String, String) -> Unit,
+    onImproveStory: (String, String) -> Unit = { _, _ -> },
     onUpdateScene: (SceneEntity) -> Unit,
     onToggleApproveScene: (SceneEntity) -> Unit,
     onAddScene: (String, String?) -> Unit,
     onDeleteScene: (SceneEntity) -> Unit,
     onMoveScene: (String, String, Boolean) -> Unit,
     onRegenerateScene: (String, String, String) -> Unit,
+    onEnhanceDialogue: (String, String) -> Unit = { _, _ -> },
+    onGenerateAiImagePrompt: (String, String) -> Unit = { _, _ -> },
     onBack: () -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var editingStory by remember { mutableStateOf<StoryEntity?>(null) }
     var editingScene by remember { mutableStateOf<SceneEntity?>(null) }
     var regenTargetScene by remember { mutableStateOf<SceneEntity?>(null) }
+    var showImproveDialog by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -160,7 +165,9 @@ fun StoryStudioScreen(
                     StoryOverviewTabContent(
                         strings = strings,
                         details = projectDetails,
+                        isAiTaskRunning = isAiTaskRunning,
                         onEditStory = { editingStory = it },
+                        onImproveStoryClick = { showImproveDialog = true },
                         onRestoreVersion = { storyId ->
                             onRestoreVersion(projectDetails.project.id, storyId)
                         },
@@ -180,7 +187,9 @@ fun StoryStudioScreen(
                             onMoveScene(projectDetails.project.id, sceneId, up)
                         },
                         onDeleteScene = onDeleteScene,
-                        onRequestRegen = { regenTargetScene = it }
+                        onRequestRegen = { regenTargetScene = it },
+                        onEnhanceDialogue = { sc -> onEnhanceDialogue(projectDetails.project.id, sc.id) },
+                        onGenerateImagePrompt = { sc -> onGenerateAiImagePrompt(projectDetails.project.id, sc.id) }
                     )
                 }
             }
@@ -242,13 +251,42 @@ fun StoryStudioScreen(
             }
         )
     }
+    if (showImproveDialog && projectDetails != null) {
+        var improveNotes by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showImproveDialog = false },
+            title = { Text(strings.improveStoryAiBtn) },
+            text = {
+                OutlinedTextField(
+                    value = improveNotes,
+                    onValueChange = { improveNotes = it },
+                    label = { Text("Improvement Focus (Optional: pacing, emotion, twist...)") },
+                    minLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onImproveStory(projectDetails.project.id, improveNotes)
+                    showImproveDialog = false
+                }) {
+                    Text(strings.improveStoryAiBtn, color = StudioGold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImproveDialog = false }) { Text(strings.cancel) }
+            }
+        )
+    }
 }
 
 @Composable
 private fun StoryOverviewTabContent(
     strings: StudioStrings,
     details: ProjectWithDetails,
+    isAiTaskRunning: Boolean,
     onEditStory: (StoryEntity) -> Unit,
+    onImproveStoryClick: () -> Unit,
     onRestoreVersion: (String) -> Unit,
     onCreateWithAi: () -> Unit
 ) {
@@ -322,6 +360,15 @@ private fun StoryOverviewTabContent(
                             text = story.summary,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface
+                        )
+                        StudioOutlinedGoldButton(
+                            text = if (isAiTaskRunning) "Improving Story..." else strings.improveStoryAiBtn,
+                            enabled = !isAiTaskRunning,
+                            icon = Icons.Filled.AutoAwesome,
+                            onClick = onImproveStoryClick,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("improve_story_ai_btn")
                         )
                     }
                 }
@@ -430,7 +477,9 @@ private fun ScenesEditorTabContent(
     onToggleApprove: (SceneEntity) -> Unit,
     onMoveScene: (String, Boolean) -> Unit,
     onDeleteScene: (SceneEntity) -> Unit,
-    onRequestRegen: (SceneEntity) -> Unit
+    onRequestRegen: (SceneEntity) -> Unit,
+    onEnhanceDialogue: (SceneEntity) -> Unit,
+    onGenerateImagePrompt: (SceneEntity) -> Unit
 ) {
     val scenes = details.orderedScenes
     LazyColumn(
@@ -577,6 +626,26 @@ private fun ScenesEditorTabContent(
                             modifier = Modifier.testTag("delete_scene_${scene.sceneOrder}")
                         ) {
                             Icon(Icons.Filled.Delete, contentDescription = strings.delete, tint = StudioError)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TextButton(
+                            onClick = { onEnhanceDialogue(scene) },
+                            enabled = !isRegenerating,
+                            modifier = Modifier.testTag("enhance_dialogue_${scene.sceneOrder}")
+                        ) {
+                            Text(strings.enhanceDialogueAiBtn, color = StudioGold)
+                        }
+                        TextButton(
+                            onClick = { onGenerateImagePrompt(scene) },
+                            enabled = !isRegenerating,
+                            modifier = Modifier.testTag("ai_image_prompt_${scene.sceneOrder}")
+                        ) {
+                            Text(strings.generateImagePromptAiBtn, color = StudioGold)
                         }
                     }
                 }

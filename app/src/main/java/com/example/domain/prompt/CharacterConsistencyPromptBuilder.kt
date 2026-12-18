@@ -42,7 +42,6 @@ object CharacterConsistencyPromptBuilder {
         val matchedCharacters = if (linkedIds.isNotEmpty()) {
             allCharacters.filter { it.id in linkedIds }
         } else {
-            // Fallback match by character name appearing in narration, dialogue, or imagePrompt
             val haystack = "${scene.narration} ${scene.dialogue} ${scene.imagePrompt}".lowercase()
             allCharacters.filter { it.name.isNotBlank() && haystack.contains(it.name.lowercase()) }
         }
@@ -73,7 +72,7 @@ object CharacterConsistencyPromptBuilder {
             usesImageConditioning ->
                 "Reference Image Conditioning active (${referenceUris.size} reference image(s) attached for ${activeProvider.displayName})."
             referenceUris.isNotEmpty() && !activeProvider.supportsImageConditioning ->
-                "Active provider (${activeProvider.displayName}) is text-only and does not support Reference Image Conditioning; visual consistency relies on text descriptors only and is not 100% guaranteed."
+                "Story provider (${activeProvider.displayName}) is text-only; character consistency uses text descriptors + Character Reference Studio sheet in Image Studio."
             else ->
                 "Text-only character consistency descriptors applied. Text prompts alone cannot guarantee 100% identical character appearance across frames."
         }

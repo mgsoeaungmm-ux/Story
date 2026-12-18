@@ -168,6 +168,9 @@ interface ProviderConfigDao {
 
     @Query("UPDATE provider_configs SET lastValidatedAt = :validatedAt, updatedAt = :validatedAt WHERE providerId = :providerId")
     suspend fun markValidated(providerId: String, validatedAt: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM provider_configs WHERE providerId = :providerId")
+    suspend fun deleteConfigById(providerId: String)
 }
 
 @Dao
@@ -369,4 +372,22 @@ interface RenderJobDao {
 
     @Query("DELETE FROM render_jobs WHERE id = :jobId")
     suspend fun deleteRenderJobById(jobId: String)
+}
+
+@Dao
+interface VoiceComparisonDao {
+    @Query("SELECT * FROM voice_comparison_entries WHERE projectId = :projectId ORDER BY createdAt DESC")
+    fun observeComparisonsForProject(projectId: String): Flow<List<com.example.data.local.entity.VoiceComparisonEntryEntity>>
+
+    @Query("SELECT * FROM voice_comparison_entries WHERE projectId = :projectId ORDER BY createdAt DESC")
+    suspend fun getComparisonsForProject(projectId: String): List<com.example.data.local.entity.VoiceComparisonEntryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertComparisons(entries: List<com.example.data.local.entity.VoiceComparisonEntryEntity>)
+
+    @Update
+    suspend fun updateComparison(entry: com.example.data.local.entity.VoiceComparisonEntryEntity)
+
+    @Query("DELETE FROM voice_comparison_entries WHERE projectId = :projectId")
+    suspend fun clearComparisonsForProject(projectId: String)
 }
