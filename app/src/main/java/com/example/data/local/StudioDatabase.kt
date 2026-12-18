@@ -12,22 +12,28 @@ import com.example.data.local.dao.CharacterImageDao
 import com.example.data.local.dao.ImageJobDao
 import com.example.data.local.dao.ProjectDao
 import com.example.data.local.dao.ProviderConfigDao
+import com.example.data.local.dao.RenderJobDao
 import com.example.data.local.dao.SceneAudioDao
 import com.example.data.local.dao.SceneDao
 import com.example.data.local.dao.SceneImageDao
 import com.example.data.local.dao.SceneSfxDao
 import com.example.data.local.dao.StoryDao
+import com.example.data.local.dao.SubtitleDao
+import com.example.data.local.dao.TimelineConfigDao
 import com.example.data.local.entity.AudioTrackEntity
 import com.example.data.local.entity.CharacterEntity
 import com.example.data.local.entity.CharacterImageEntity
 import com.example.data.local.entity.ImageGenerationJobEntity
 import com.example.data.local.entity.ProjectEntity
 import com.example.data.local.entity.ProviderConfigEntity
+import com.example.data.local.entity.RenderJobEntity
 import com.example.data.local.entity.SceneAudioEntity
 import com.example.data.local.entity.SceneEntity
 import com.example.data.local.entity.SceneImageEntity
 import com.example.data.local.entity.SceneSoundEffectEntity
+import com.example.data.local.entity.SceneTimelineConfigEntity
 import com.example.data.local.entity.StoryEntity
+import com.example.data.local.entity.SubtitleSegmentEntity
 import com.example.domain.model.AiProviderType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,9 +51,12 @@ import kotlinx.coroutines.launch
         ImageGenerationJobEntity::class,
         SceneAudioEntity::class,
         AudioTrackEntity::class,
-        SceneSoundEffectEntity::class
+        SceneSoundEffectEntity::class,
+        SceneTimelineConfigEntity::class,
+        SubtitleSegmentEntity::class,
+        RenderJobEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class StudioDatabase : RoomDatabase() {
@@ -62,6 +71,9 @@ abstract class StudioDatabase : RoomDatabase() {
     abstract fun sceneAudioDao(): SceneAudioDao
     abstract fun audioTrackDao(): AudioTrackDao
     abstract fun sceneSfxDao(): SceneSfxDao
+    abstract fun timelineConfigDao(): TimelineConfigDao
+    abstract fun subtitleDao(): SubtitleDao
+    abstract fun renderJobDao(): RenderJobDao
 
     companion object {
         private const val DB_NAME = "ai_story_studio.db"
@@ -227,6 +239,89 @@ abstract class StudioDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `scene_timeline_configs` (
+                        `id` TEXT NOT NULL PRIMARY KEY,
+                        `projectId` TEXT NOT NULL,
+                        `sceneId` TEXT NOT NULL,
+                        `motionEffect` TEXT NOT NULL,
+                        `transitionType` TEXT NOT NULL,
+                        `transitionDurationMs` INTEGER NOT NULL,
+                        `imageScale` REAL NOT NULL,
+                        `imageOffsetX` REAL NOT NULL,
+                        `imageOffsetY` REAL NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        FOREIGN KEY(`sceneId`) REFERENCES `scenes`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(`projectId`) REFERENCES `projects`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_scene_timeline_configs_sceneId` ON `scene_timeline_configs` (`sceneId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_scene_timeline_configs_projectId` ON `scene_timeline_configs` (`projectId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `subtitle_segments` (
+                        `id` TEXT NOT NULL PRIMARY KEY,
+                        `projectId` TEXT NOT NULL,
+                        `sceneId` TEXT NOT NULL,
+                        `text` TEXT NOT NULL,
+                        `startTimeMs` INTEGER NOT NULL,
+                        `endTimeMs` INTEGER NOT NULL,
+                        `position` TEXT NOT NULL,
+                        `fontSizeSp` REAL NOT NULL,
+                        `textColorHex` TEXT NOT NULL,
+                        `outlineColorHex` TEXT NOT NULL,
+                        `outlineWidthPx` REAL NOT NULL,
+                        `safeMarginPx` INTEGER NOT NULL,
+                        `maxLines` INTEGER NOT NULL,
+                        `isEnabled` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        FOREIGN KEY(`projectId`) REFERENCES `projects`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(`sceneId`) REFERENCES `scenes`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_subtitle_segments_projectId` ON `subtitle_segments` (`projectId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_subtitle_segments_sceneId` ON `subtitle_segments` (`sceneId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `render_jobs` (
+                        `id` TEXT NOT NULL PRIMARY KEY,
+                        `projectId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `resolutionLabel` TEXT NOT NULL,
+                        `width` INTEGER NOT NULL,
+                        `height` INTEGER NOT NULL,
+                        `fps` INTEGER NOT NULL,
+                        `videoCodec` TEXT NOT NULL,
+                        `audioCodec` TEXT NOT NULL,
+                        `audioSampleRate` INTEGER NOT NULL,
+                        `engineUsed` TEXT NOT NULL,
+                        `workRequestId` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `progress` INTEGER NOT NULL,
+                        `statusMessage` TEXT NOT NULL,
+                        `outputFilePath` TEXT,
+                        `galleryUri` TEXT,
+                        `durationMs` INTEGER NOT NULL,
+                        `fileSizeBytes` INTEGER NOT NULL,
+                        `errorMessage` TEXT,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        FOREIGN KEY(`projectId`) REFERENCES `projects`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_render_jobs_projectId` ON `render_jobs` (`projectId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_render_jobs_status` ON `render_jobs` (`status`)")
+            }
+        }
+
         fun create(context: Context): StudioDatabase {
             lateinit var db: StudioDatabase
             db = Room.databaseBuilder(
@@ -234,7 +329,7 @@ abstract class StudioDatabase : RoomDatabase() {
                 StudioDatabase::class.java,
                 DB_NAME
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .addCallback(object : Callback() {
                     override fun onCreate(sqliteDb: SupportSQLiteDatabase) {
                         super.onCreate(sqliteDb)

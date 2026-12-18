@@ -25,6 +25,7 @@ data class StudioStrings(
     val screenImageStudio: String,
     val screenVoiceStudio: String,
     val screenVideoEditor: String,
+    val screenExportStudio: String,
     val screenSettings: String,
     val heroBadge: String,
     val heroHeadline: String,
@@ -137,7 +138,19 @@ data class StudioStrings(
     val testConnection: String,
     val keyStoredMasked: String,
     val securityNoteTitle: String,
-    val securityNoteBody: String
+    val securityNoteBody: String,
+    val videoTimelineTab: String,
+    val videoSubtitlesTab: String,
+    val autoGenerateSubtitles: String,
+    val exportMp4Now: String,
+    val startRenderBtn: String,
+    val cancelRenderBtn: String,
+    val playRenderedMp4: String,
+    val saveToGalleryBtn: String,
+    val saveToDeviceBtn: String,
+    val shareVideoBtn: String,
+    val renderHistoryTitle: String,
+    val deviceCapabilitiesTitle: String
 )
 
 fun getStudioStrings(language: AppLanguage): StudioStrings = when (language) {
@@ -157,8 +170,9 @@ fun getStudioStrings(language: AppLanguage): StudioStrings = when (language) {
         screenImageStudio = "ပုံရိပ် စတူဒီယို",
         screenVoiceStudio = "အသံနှင့် စကားပြော စတူဒီယို",
         screenVideoEditor = "ဗီဒီယို တည်းဖြတ်ခန်း",
+        screenExportStudio = "MP4 ထုတ်လုပ် Export ခန်း",
         screenSettings = "စတူဒီယို ဆက်တင်များ",
-        heroBadge = "DIRECTOR'S SUITE • PART 1",
+        heroBadge = "DIRECTOR'S SUITE • COMPLETE STUDIO",
         heroHeadline = "စိတ်ကူးမှ ရုပ်ရှင်ဇာတ်ညွှန်းဆီသို့",
         heroDesc = "AI ဖြင့် ဇာတ်လမ်းအပြည့်အစုံ၊ ဇာတ်ကောင်ကျမ်း (Character Bible) နှင့် ဇာတ်ဝင်ခန်းအစီအစဉ်များကို စနစ်တကျ ဖန်တီးတည်းဖြတ်ပါ။",
         startNewStory = "ဇာတ်လမ်းသစ် ဖန်တီးမည်",
@@ -269,7 +283,19 @@ fun getStudioStrings(language: AppLanguage): StudioStrings = when (language) {
         testConnection = "ချိတ်ဆက်မှု စမ်းသပ်ရန်",
         keyStoredMasked = "သိမ်းဆည်းထားသော Key",
         securityNoteTitle = "API Key လုံခြုံရေး အချက်အလက်",
-        securityNoteBody = "API Key များကို Source Code ထဲတွင် ထည့်သွင်းထားခြင်းမရှိဘဲ Android Keystore (AES-256-GCM) ဖြင့် စက်တွင်း၌သာ Encrypt လုပ်သိမ်းဆည်းထားပါသည်။ Key များကို Logcat ထဲသို့ မထုတ်ပါ။ သို့သော် မည်သည့် Client APK တွင်း သိမ်းဆည်းမှုမဆို Root လုပ်ထားသော စက်များတွင် အပြည့်အဝ လျှို့ဝှက်ထားနိုင်သည်ဟု 100% အာမမခံနိုင်ပါ။"
+        securityNoteBody = "API Key များကို Source Code ထဲတွင် ထည့်သွင်းထားခြင်းမရှိဘဲ Android Keystore (AES-256-GCM) ဖြင့် စက်တွင်း၌သာ Encrypt လုပ်သိမ်းဆည်းထားပါသည်။ Key များကို Logcat ထဲသို့ မထုတ်ပါ။ သို့သော် မည်သည့် Client APK တွင်း သိမ်းဆည်းမှုမဆို Root လုပ်ထားသော စက်များတွင် အပြည့်အဝ လျှို့ဝှက်ထားနိုင်သည်ဟု 100% အာမမခံနိုင်ပါ။",
+        videoTimelineTab = "Timeline & Motion",
+        videoSubtitlesTab = "မြန်မာ Subtitle များ",
+        autoGenerateSubtitles = "မြန်မာ Subtitle အလိုအလျောက်ဖန်တီး",
+        exportMp4Now = "MP4 Export စတူဒီယိုသို့",
+        startRenderBtn = "MP4 ဗီဒီယို Render စတင်မည်",
+        cancelRenderBtn = "Render ရပ်တန့်မည်",
+        playRenderedMp4 = "MP4 ဖွင့်ကြည့်မည်",
+        saveToGalleryBtn = "Gallery ထဲသိမ်းမည်",
+        saveToDeviceBtn = "Device ဖိုင်တွဲသိမ်းမည်",
+        shareVideoBtn = "ဗီဒီယို Share မည်",
+        renderHistoryTitle = "ထုတ်လုပ်ပြီး ဗီဒီယိုမှတ်တမ်း",
+        deviceCapabilitiesTitle = "စက်စွမ်းဆောင်ရည်နှင့် FFmpeg စစ်ဆေးချက်"
     )
     AppLanguage.EN -> StudioStrings(
         appTitle = "AI Story Studio",
@@ -287,8 +313,9 @@ fun getStudioStrings(language: AppLanguage): StudioStrings = when (language) {
         screenImageStudio = "Image Studio",
         screenVoiceStudio = "Voice & Audio Studio",
         screenVideoEditor = "Video Editor",
+        screenExportStudio = "Export Studio",
         screenSettings = "Settings",
-        heroBadge = "DIRECTOR'S SUITE • PART 1",
+        heroBadge = "DIRECTOR'S SUITE • COMPLETE STUDIO",
         heroHeadline = "From Concept to Screenplay",
         heroDesc = "Craft complete AI-powered screenplays, master Character Bibles, and cinematic scene breakdowns with precision.",
         startNewStory = "Create New Story",
@@ -399,6 +426,18 @@ fun getStudioStrings(language: AppLanguage): StudioStrings = when (language) {
         testConnection = "Test Connection",
         keyStoredMasked = "Stored Key",
         securityNoteTitle = "API Key Security Disclosure",
-        securityNoteBody = "API keys are never hardcoded in the APK. They are encrypted locally on-device using Android Keystore (AES-256-GCM) and never printed to Logcat. However, client-side key storage in any APK cannot guarantee absolute secrecy on compromised or rooted devices."
+        securityNoteBody = "API keys are never hardcoded in the APK. They are encrypted locally on-device using Android Keystore (AES-256-GCM) and never printed to Logcat. However, client-side key storage in any APK cannot guarantee absolute secrecy on compromised or rooted devices.",
+        videoTimelineTab = "Timeline & Motion",
+        videoSubtitlesTab = "Myanmar Subtitles",
+        autoGenerateSubtitles = "Auto-Generate Myanmar Subtitles",
+        exportMp4Now = "Open Export Studio",
+        startRenderBtn = "Render MP4 Video",
+        cancelRenderBtn = "Cancel Render",
+        playRenderedMp4 = "Play MP4",
+        saveToGalleryBtn = "Save to Gallery",
+        saveToDeviceBtn = "Save to Device",
+        shareVideoBtn = "Share Video",
+        renderHistoryTitle = "Rendered Video History",
+        deviceCapabilitiesTitle = "Device Capabilities & FFmpeg Engine"
     )
 }

@@ -27,6 +27,9 @@ data class VoiceAudioStudioRoute(val projectId: String? = null)
 data class VideoEditorRoute(val projectId: String? = null)
 
 @Serializable
+data class ExportStudioRoute(val projectId: String? = null)
+
+@Serializable
 data object SettingsRoute
 
 enum class StudioModuleTab {
@@ -34,5 +37,6 @@ enum class StudioModuleTab {
     CHARACTER,
     IMAGE,
     VOICE,
-    VIDEO
+    VIDEO,
+    EXPORT
 }

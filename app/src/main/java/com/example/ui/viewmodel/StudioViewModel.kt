@@ -15,12 +15,20 @@ import com.example.data.local.entity.CharacterImageEntity
 import com.example.data.local.entity.CharacterReferenceType
 import com.example.data.local.entity.ImageGenerationJobEntity
 import com.example.data.local.entity.ProviderConfigEntity
+import com.example.data.local.entity.RenderJobEntity
 import com.example.data.local.entity.SceneAudioEntity
 import com.example.data.local.entity.SceneEntity
 import com.example.data.local.entity.SceneImageEntity
 import com.example.data.local.entity.SceneSoundEffectEntity
+import com.example.data.local.entity.SceneTimelineConfigEntity
 import com.example.data.local.entity.StoryEntity
+import com.example.data.local.entity.SubtitlePosition
+import com.example.data.local.entity.SubtitleSegmentEntity
 import com.example.data.local.relation.ProjectWithDetails
+import com.example.data.media.DeviceCapabilityInspector
+import com.example.data.media.DeviceCapabilityReport
+import com.example.data.media.ExportMediaManager
+import com.example.data.media.ExportResolutionPreset
 import com.example.data.media.MixerPlaybackState
 import com.example.data.media.StudioBuiltInAudioPreset
 import com.example.data.security.ImageProviderSettings
@@ -31,12 +39,15 @@ import com.example.domain.model.ImageProviderCheckResult
 import com.example.domain.model.ImageProviderType
 import com.example.domain.model.ProjectSortOption
 import com.example.domain.model.StoryGenerationRequest
+import com.example.domain.timeline.AssembledTimeline
+import com.example.domain.timeline.TimelineCalculationEngine
 import com.example.ui.strings.AppLanguage
 import com.example.ui.strings.StudioStrings
 import com.example.ui.strings.getStudioStrings
 import com.example.worker.ImageGenerationWorker
 import com.example.worker.StoryGenerationWorker
 import com.example.worker.TtsGenerationWorker
+import com.example.worker.VideoRenderWorker
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -87,6 +98,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ImageProviderSettings())
 
     val allImageJobs: StateFlow<List<ImageGenerationJobEntity>> = repository.allImageJobs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allRenderJobs: StateFlow<List<RenderJobEntity>> = repository.allRenderJobs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val mixerPlaybackState: StateFlow<MixerPlaybackState> = audioMixer.state
@@ -159,6 +173,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun observeProjectImageJobs(projectId: String): Flow<List<ImageGenerationJobEntity>> =
         repository.observeJobsForProject(projectId)
+
+    fun observeProjectRenderJobs(projectId: String): Flow<List<RenderJobEntity>> =
+        repository.observeRenderJobsForProject(projectId)
+
+    fun inspectDeviceRenderCapabilities(): DeviceCapabilityReport =
+        DeviceCapabilityInspector.inspect(app)
 
     fun setActiveProject(projectId: String?) {
         _activeProjectId.value = projectId
@@ -816,6 +836,153 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 )
             )
+        }
+    }
+
+    // --- Part 3: Cinematic Video Editor, Subtitles & Export Studio ---
+
+    fun updateTimelineConfig(config: SceneTimelineConfigEntity) {
+        viewModelScope.launch { repository.upsertTimelineConfig(config) }
+    }
+
+    fun autoGenerateSubtitles(
+        projectId: String,
+        position: SubtitlePosition = SubtitlePosition.BOTTOM,
+        fontSizeSp: Float = 22f,
+        textColorHex: String = "#F5F1E8"
+    ) {
+        viewModelScope.launch {
+            val list = repository.autoGenerateSubtitles(projectId, position, fontSizeSp, textColorHex)
+            _sceneActionMessage.value = if (list.isNotEmpty()) {
+                "Generated ${list.size} Myanmar subtitle cues."
+            } else {
+                "No narration text found in scenes for subtitles."
+            }
+        }
+    }
+
+    fun upsertSubtitle(segment: SubtitleSegmentEntity) {
+        viewModelScope.launch { repository.upsertSubtitle(segment) }
+    }
+
+    fun deleteSubtitle(subtitleId: String) {
+        viewModelScope.launch { repository.deleteSubtitle(subtitleId) }
+    }
+
+    fun applySubtitleStyleToAll(
+        projectId: String,
+        position: SubtitlePosition,
+        fontSizeSp: Float,
+        textColorHex: String
+    ) {
+        viewModelScope.launch {
+            repository.applySubtitleStyleToAll(projectId, position, fontSizeSp, textColorHex)
+            _sceneActionMessage.value = "Updated subtitle style across timeline."
+        }
+    }
+
+    fun playTimelinePreview(timeline: AssembledTimeline, startAtMs: Long = 0L) {
+        audioMixer.playTimelinePreview(timeline, startAtMs)
+    }
+
+    fun startVideoRender(
+        projectDetails: ProjectWithDetails,
+        resolutionPreset: ExportResolutionPreset
+    ) {
+        val timeline = TimelineCalculationEngine.assemble(projectDetails)
+        if (!timeline.isReadyForExport) {
+            val missing = timeline.missingApprovedImageSceneOrders.joinToString(", ")
+            _sceneActionMessage.value = "Approve images for scene(s) $missing before rendering."
+            return
+        }
+        val caps = inspectDeviceRenderCapabilities()
+        if (resolutionPreset == ExportResolutionPreset.FHD_1080P && !caps.is1080pAllowed) {
+            _sceneActionMessage.value = caps.reason1080p
+            return
+        }
+        if (!DeviceCapabilityInspector.hasEnoughStorageForRender(app, timeline.totalDurationMs, resolutionPreset)) {
+            _sceneActionMessage.value = "Insufficient free device storage for MP4 export."
+            return
+        }
+
+        viewModelScope.launch {
+            val jobId = UUID.randomUUID().toString()
+            val workReq = OneTimeWorkRequestBuilder<VideoRenderWorker>()
+                .setInputData(VideoRenderWorker.buildInput(jobId))
+                .build()
+
+            val entity = RenderJobEntity(
+                id = jobId,
+                projectId = projectDetails.project.id,
+                title = projectDetails.project.title,
+                resolutionLabel = resolutionPreset.id,
+                width = resolutionPreset.width,
+                height = resolutionPreset.height,
+                fps = 30,
+                videoCodec = "H.264",
+                audioCodec = "AAC",
+                audioSampleRate = 48000,
+                engineUsed = "FFMPEG",
+                workRequestId = workReq.id.toString(),
+                status = "QUEUED",
+                progress = 0,
+                statusMessage = "Queued for background rendering..."
+            )
+            repository.insertRenderJob(entity)
+            workManager.enqueueUniqueWork(
+                VideoRenderWorker.UNIQUE_RENDER_QUEUE,
+                ExistingWorkPolicy.APPEND_OR_REPLACE,
+                workReq
+            )
+            _sceneActionMessage.value = "MP4 render started (${resolutionPreset.id})."
+        }
+    }
+
+    fun cancelRenderJob(job: RenderJobEntity) {
+        viewModelScope.launch {
+            runCatching {
+                workManager.cancelWorkById(UUID.fromString(job.workRequestId))
+            }
+            repository.markRenderCancelled(job.id)
+            _sceneActionMessage.value = "Cancelled video render."
+        }
+    }
+
+    fun retryRenderJob(projectDetails: ProjectWithDetails, job: RenderJobEntity) {
+        startVideoRender(projectDetails, ExportResolutionPreset.fromId(job.resolutionLabel))
+    }
+
+    fun saveRenderedVideoToGallery(job: RenderJobEntity) {
+        val path = job.outputFilePath
+        if (path.isNullOrBlank()) {
+            _sceneActionMessage.value = "Rendered MP4 path missing."
+            return
+        }
+        viewModelScope.launch {
+            val res = ExportMediaManager.saveMp4ToGallery(app, java.io.File(path), job.title)
+            res.onSuccess { uri ->
+                repository.updateRenderGalleryUri(job.id, uri.toString())
+                _sceneActionMessage.value = "Saved MP4 to Gallery (Movies/AI Story Studio)."
+            }
+            res.onFailure { err ->
+                _sceneActionMessage.value = err.message ?: "Failed to save to Gallery."
+            }
+        }
+    }
+
+    fun exportRenderedVideoToSafUri(job: RenderJobEntity, destUri: Uri) {
+        val path = job.outputFilePath ?: return
+        viewModelScope.launch {
+            val res = ExportMediaManager.copyMp4ToSafUri(app, java.io.File(path), destUri)
+            res.onSuccess { _sceneActionMessage.value = "Saved MP4 to selected device folder." }
+            res.onFailure { _sceneActionMessage.value = it.message ?: "Failed to save to device." }
+        }
+    }
+
+    fun deleteRenderedVideo(job: RenderJobEntity) {
+        viewModelScope.launch {
+            repository.deleteRenderedVideo(job)
+            _sceneActionMessage.value = "Deleted rendered video."
         }
     }
 

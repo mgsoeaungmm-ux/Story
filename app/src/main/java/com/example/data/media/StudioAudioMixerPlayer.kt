@@ -4,6 +4,7 @@ import android.media.MediaPlayer
 import com.example.data.local.entity.AudioTrackEntity
 import com.example.data.local.entity.SceneAudioEntity
 import com.example.data.local.entity.SceneSoundEffectEntity
+import com.example.domain.timeline.AssembledTimeline
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -237,6 +238,114 @@ class StudioAudioMixerPlayer {
                 _state.value = _state.value.copy(positionMs = elapsed)
                 delay(50L)
             }
+        }
+    }
+
+    fun playTimelinePreview(timeline: AssembledTimeline, startAtMs: Long = 0L) {
+        stop()
+        val totalDurationMs = timeline.totalDurationMs.coerceAtLeast(1000L)
+        val clampedStart = startAtMs.coerceIn(0L, totalDurationMs - 100L)
+        val activeBgm = timeline.bgmTracks.firstOrNull { it.isEnabled && File(it.localAudioPath).exists() }
+
+        runCatching {
+            if (activeBgm != null) {
+                bgmPlayer = MediaPlayer().apply {
+                    setDataSource(activeBgm.localAudioPath)
+                    prepare()
+                    if (activeBgm.trimStartMs > 0L && activeBgm.trimStartMs < duration) {
+                        seekTo(activeBgm.trimStartMs.toInt())
+                    }
+                    isLooping = true
+                    setVolume(activeBgm.volume.coerceIn(0f, 1f), activeBgm.volume.coerceIn(0f, 1f))
+                    start()
+                }
+            }
+
+            _state.value = MixerPlaybackState(
+                isPlaying = true,
+                activeLabel = "Timeline Preview",
+                activeItemId = timeline.projectId,
+                positionMs = clampedStart,
+                durationMs = totalDurationMs
+            )
+
+            val triggeredNarSceneIds = mutableSetOf<String>()
+            val triggeredSfxIds = mutableSetOf<String>()
+            val wallStart = System.currentTimeMillis() - clampedStart
+
+            monitorJob?.cancel()
+            monitorJob = scope.launch {
+                while (isActive) {
+                    val elapsed = System.currentTimeMillis() - wallStart
+                    if (elapsed >= totalDurationMs) {
+                        stop()
+                        break
+                    }
+
+                    // Trigger scene narrations at their exact timeline start
+                    timeline.segments.forEach { seg ->
+                        val nar = seg.narration
+                        if (nar != null && seg.scene.id !in triggeredNarSceneIds && File(nar.localAudioPath).exists()) {
+                            val triggerMs = seg.startTimeMs + 120L
+                            val narEnd = triggerMs + nar.actualDurationMs
+                            if (elapsed in triggerMs until narEnd) {
+                                triggeredNarSceneIds.add(seg.scene.id)
+                                runCatching {
+                                    narrationPlayer?.release()
+                                    narrationPlayer = MediaPlayer().apply {
+                                        setDataSource(nar.localAudioPath)
+                                        prepare()
+                                        val seekPos = (elapsed - triggerMs).toInt().coerceIn(0, duration)
+                                        if (seekPos > 200) seekTo(seekPos)
+                                        val nv = nar.volume.coerceIn(0f, 1f)
+                                        setVolume(nv, nv)
+                                        start()
+                                    }
+                                }
+                            }
+                        }
+                        seg.sfxList.forEach { sfx ->
+                            val sfxTrigger = seg.startTimeMs + sfx.offsetInSceneMs
+                            if (sfx.isEnabled && sfx.id !in triggeredSfxIds && elapsed >= sfxTrigger && elapsed < sfxTrigger + 400L && File(sfx.localAudioPath).exists()) {
+                                triggeredSfxIds.add(sfx.id)
+                                runCatching {
+                                    val mp = MediaPlayer().apply {
+                                        setDataSource(sfx.localAudioPath)
+                                        prepare()
+                                        val sv = sfx.volume.coerceIn(0f, 1f)
+                                        setVolume(sv, sv)
+                                        setOnCompletionListener { it.release() }
+                                        start()
+                                    }
+                                    sfxPlayers.add(mp)
+                                }
+                            }
+                        }
+                    }
+
+                    // BGM fade & auto-ducking
+                    val bgm = bgmPlayer
+                    if (bgm != null && activeBgm != null) {
+                        val isNarActive = runCatching { narrationPlayer?.isPlaying == true }.getOrDefault(false)
+                        val duck = if (isNarActive) 0.55f else 1.0f
+                        val fadeIn = if (activeBgm.fadeInMs > 0L && elapsed < activeBgm.fadeInMs) {
+                            elapsed.toFloat() / activeBgm.fadeInMs.toFloat()
+                        } else 1f
+                        val rem = (totalDurationMs - elapsed).coerceAtLeast(0L)
+                        val fadeOut = if (activeBgm.fadeOutMs > 0L && rem < activeBgm.fadeOutMs) {
+                            rem.toFloat() / activeBgm.fadeOutMs.toFloat()
+                        } else 1f
+                        val vol = (activeBgm.volume * duck * minOf(fadeIn, fadeOut)).coerceIn(0f, 1f)
+                        runCatching { bgm.setVolume(vol, vol) }
+                    }
+
+                    _state.value = _state.value.copy(positionMs = elapsed)
+                    delay(40L)
+                }
+            }
+        }.onFailure { err ->
+            stop()
+            _state.value = MixerPlaybackState(error = err.message ?: "Timeline preview failed.")
         }
     }
 

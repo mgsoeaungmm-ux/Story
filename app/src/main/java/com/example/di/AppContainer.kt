@@ -14,6 +14,7 @@ import com.example.data.ai.SafeHttpClientFactory
 import com.example.data.local.StudioDatabase
 import com.example.data.media.MediaStorageManager
 import com.example.data.media.StudioAudioMixerPlayer
+import com.example.data.media.VideoRenderingEngine
 import com.example.data.repository.StudioRepository
 import com.example.data.security.EncryptedApiKeyStore
 import com.example.data.security.KeystoreCryptoManager
@@ -44,6 +45,10 @@ class AppContainer(context: Context) {
 
     val audioMixerPlayer: StudioAudioMixerPlayer by lazy {
         StudioAudioMixerPlayer()
+    }
+
+    val videoRenderingEngine: VideoRenderingEngine by lazy {
+        VideoRenderingEngine(appContext)
     }
 
     private val okHttpClient by lazy { SafeHttpClientFactory.create() }

@@ -7,11 +7,14 @@ import com.example.data.local.entity.CharacterEntity
 import com.example.data.local.entity.CharacterImageEntity
 import com.example.data.local.entity.ImageGenerationJobEntity
 import com.example.data.local.entity.ProjectEntity
+import com.example.data.local.entity.RenderJobEntity
 import com.example.data.local.entity.SceneAudioEntity
 import com.example.data.local.entity.SceneEntity
 import com.example.data.local.entity.SceneImageEntity
 import com.example.data.local.entity.SceneSoundEffectEntity
+import com.example.data.local.entity.SceneTimelineConfigEntity
 import com.example.data.local.entity.StoryEntity
+import com.example.data.local.entity.SubtitleSegmentEntity
 
 data class ProjectWithDetails(
     @Embedded val project: ProjectEntity,
@@ -59,13 +62,38 @@ data class ProjectWithDetails(
         parentColumn = "id",
         entityColumn = "projectId"
     )
-    val sceneSoundEffects: List<SceneSoundEffectEntity> = emptyList()
+    val sceneSoundEffects: List<SceneSoundEffectEntity> = emptyList(),
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "projectId"
+    )
+    val timelineConfigs: List<SceneTimelineConfigEntity> = emptyList(),
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "projectId"
+    )
+    val subtitles: List<SubtitleSegmentEntity> = emptyList(),
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "projectId"
+    )
+    val renderJobs: List<RenderJobEntity> = emptyList()
 ) {
     val currentStory: StoryEntity?
         get() = stories.firstOrNull { it.isCurrent } ?: stories.maxByOrNull { it.version }
 
     val orderedScenes: List<SceneEntity>
         get() = scenes.sortedBy { it.sceneOrder }
+
+    val orderedSubtitles: List<SubtitleSegmentEntity>
+        get() = subtitles.sortedBy { it.startTimeMs }
+
+    val orderedRenderJobs: List<RenderJobEntity>
+        get() = renderJobs.sortedByDescending { it.createdAt }
+
+    fun timelineConfigForScene(sceneId: String): SceneTimelineConfigEntity =
+        timelineConfigs.firstOrNull { it.sceneId == sceneId }
+            ?: SceneTimelineConfigEntity(projectId = project.id, sceneId = sceneId)
 
     fun imagesForCharacter(characterId: String): List<CharacterImageEntity> =
         characterImages.filter { it.characterId == characterId }.sortedByDescending { it.createdAt }

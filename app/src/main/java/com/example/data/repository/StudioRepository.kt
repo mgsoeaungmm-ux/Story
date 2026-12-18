@@ -14,11 +14,15 @@ import com.example.data.local.entity.CharacterReferenceType
 import com.example.data.local.entity.ImageGenerationJobEntity
 import com.example.data.local.entity.ProjectEntity
 import com.example.data.local.entity.ProviderConfigEntity
+import com.example.data.local.entity.RenderJobEntity
 import com.example.data.local.entity.SceneAudioEntity
 import com.example.data.local.entity.SceneEntity
 import com.example.data.local.entity.SceneImageEntity
 import com.example.data.local.entity.SceneSoundEffectEntity
+import com.example.data.local.entity.SceneTimelineConfigEntity
 import com.example.data.local.entity.StoryEntity
+import com.example.data.local.entity.SubtitlePosition
+import com.example.data.local.entity.SubtitleSegmentEntity
 import com.example.data.local.relation.ProjectWithDetails
 import com.example.data.media.MediaStorageManager
 import com.example.data.media.StudioBuiltInAudioPreset
@@ -36,10 +40,13 @@ import com.example.domain.model.ImageProviderType
 import com.example.domain.model.SceneRegenerationRequest
 import com.example.domain.model.StoryGenerationRequest
 import com.example.domain.prompt.CharacterConsistencyPromptBuilder
+import com.example.domain.subtitle.MyanmarSubtitleEngine
+import com.example.domain.timeline.TimelineCalculationEngine
 import com.example.ui.strings.AppLanguage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import java.io.File
 import java.util.UUID
 
 class StudioRepository(
@@ -62,6 +69,9 @@ class StudioRepository(
     private val sceneAudioDao = database.sceneAudioDao()
     private val audioTrackDao = database.audioTrackDao()
     private val sceneSfxDao = database.sceneSfxDao()
+    private val timelineConfigDao = database.timelineConfigDao()
+    private val subtitleDao = database.subtitleDao()
+    private val renderJobDao = database.renderJobDao()
 
     val allProjectsWithDetails: Flow<List<ProjectWithDetails>> =
         projectDao.observeAllProjectsWithDetails()
@@ -78,11 +88,16 @@ class StudioRepository(
 
     val allImageJobs: Flow<List<ImageGenerationJobEntity>> = imageJobDao.observeAllJobs()
 
+    val allRenderJobs: Flow<List<RenderJobEntity>> = renderJobDao.observeAllRenderJobs()
+
     fun observeProjectWithDetails(projectId: String): Flow<ProjectWithDetails?> =
         projectDao.observeProjectWithDetails(projectId)
 
     fun observeJobsForProject(projectId: String): Flow<List<ImageGenerationJobEntity>> =
         imageJobDao.observeJobsForProject(projectId)
+
+    fun observeRenderJobsForProject(projectId: String): Flow<List<RenderJobEntity>> =
+        renderJobDao.observeRenderJobsForProject(projectId)
 
     suspend fun getProjectWithDetails(projectId: String): ProjectWithDetails? =
         projectDao.getProjectWithDetails(projectId)
@@ -858,5 +873,105 @@ class StudioRepository(
         sceneDao.updateScenes(syncResult.updatedScenes)
         syncResult.updatedAudios.forEach { sceneAudioDao.updateAudio(it) }
         return syncResult
+    }
+
+    // --- Part 3: Video Timeline, Subtitles & Render Jobs ---
+
+    suspend fun upsertTimelineConfig(config: SceneTimelineConfigEntity) {
+        timelineConfigDao.upsertConfig(config.copy(updatedAt = System.currentTimeMillis()))
+    }
+
+    suspend fun autoGenerateSubtitles(
+        projectId: String,
+        position: SubtitlePosition = SubtitlePosition.BOTTOM,
+        fontSizeSp: Float = 22f,
+        textColorHex: String = "#F5F1E8"
+    ): List<SubtitleSegmentEntity> {
+        val details = projectDao.getProjectWithDetails(projectId) ?: return emptyList()
+        val timeline = TimelineCalculationEngine.assemble(details)
+        val generated = MyanmarSubtitleEngine.generateSubtitlesFromTimeline(
+            projectId = projectId,
+            timeline = timeline,
+            position = position,
+            fontSizeSp = fontSizeSp,
+            textColorHex = textColorHex
+        )
+        subtitleDao.deleteSubtitlesForProject(projectId)
+        if (generated.isNotEmpty()) {
+            subtitleDao.insertSubtitles(generated)
+        }
+        return generated
+    }
+
+    suspend fun upsertSubtitle(segment: SubtitleSegmentEntity) {
+        subtitleDao.upsertSubtitle(segment.copy(updatedAt = System.currentTimeMillis()))
+    }
+
+    suspend fun deleteSubtitle(subtitleId: String) {
+        subtitleDao.deleteSubtitleById(subtitleId)
+    }
+
+    suspend fun applySubtitleStyleToAll(
+        projectId: String,
+        position: SubtitlePosition,
+        fontSizeSp: Float,
+        textColorHex: String
+    ) {
+        val existing = subtitleDao.getSubtitlesForProject(projectId)
+        if (existing.isEmpty()) return
+        val updated = existing.map {
+            it.copy(
+                position = position.id,
+                fontSizeSp = fontSizeSp,
+                textColorHex = textColorHex,
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+        subtitleDao.insertSubtitles(updated)
+    }
+
+    suspend fun insertRenderJob(job: RenderJobEntity) {
+        renderJobDao.insertRenderJob(job)
+    }
+
+    suspend fun markRenderCancelled(jobId: String) {
+        renderJobDao.updateRenderProgress(jobId, "CANCELLED", 0, "Cancelled by user")
+    }
+
+    suspend fun updateRenderGalleryUri(jobId: String, uriString: String) {
+        renderJobDao.updateGalleryUri(jobId, uriString)
+    }
+
+    suspend fun deleteRenderedVideo(job: RenderJobEntity) {
+        job.outputFilePath?.let { path ->
+            runCatching { File(path).delete() }
+        }
+        renderJobDao.deleteRenderJobById(job.id)
+    }
+
+    suspend fun recoverInterruptedJobs() {
+        val staleImages = imageJobDao.getPendingJobs()
+        staleImages.forEach { job ->
+            if (job.status == "RUNNING") {
+                imageJobDao.updateJobStatus(
+                    jobId = job.id,
+                    status = "FAILED",
+                    progress = 0,
+                    errorMessage = "Interrupted when app closed — tap Retry to resume."
+                )
+            }
+        }
+        val staleRenders = renderJobDao.getInterruptedJobs()
+        staleRenders.forEach { rJob ->
+            if (rJob.status == "RUNNING") {
+                renderJobDao.updateRenderProgress(
+                    jobId = rJob.id,
+                    status = "FAILED",
+                    progress = 0,
+                    statusMessage = "Render interrupted — tap Retry to render again.",
+                    errorMessage = "Interrupted during background shutdown."
+                )
+            }
+        }
     }
 }

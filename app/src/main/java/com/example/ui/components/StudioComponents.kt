@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.MovieFilter
+import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -135,7 +136,8 @@ fun StudioModuleStrip(
         Triple(StudioModuleTab.CHARACTER, strings.screenCharacterStudio, Icons.Filled.Face),
         Triple(StudioModuleTab.IMAGE, strings.screenImageStudio, Icons.Filled.Image),
         Triple(StudioModuleTab.VOICE, strings.screenVoiceStudio, Icons.Filled.GraphicEq),
-        Triple(StudioModuleTab.VIDEO, strings.screenVideoEditor, Icons.Filled.MovieFilter)
+        Triple(StudioModuleTab.VIDEO, strings.screenVideoEditor, Icons.Filled.MovieFilter),
+        Triple(StudioModuleTab.EXPORT, strings.screenExportStudio, Icons.Filled.VideoFile)
     )
     Row(
         modifier = modifier

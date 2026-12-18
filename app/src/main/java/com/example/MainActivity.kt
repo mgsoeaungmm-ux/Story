@@ -51,6 +51,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.ui.navigation.CharacterStudioRoute
 import com.example.ui.navigation.CreateStoryRoute
+import com.example.ui.navigation.ExportStudioRoute
 import com.example.ui.navigation.HomeRoute
 import com.example.ui.navigation.ImageStudioRoute
 import com.example.ui.navigation.ProjectsRoute
@@ -61,6 +62,7 @@ import com.example.ui.navigation.VideoEditorRoute
 import com.example.ui.navigation.VoiceAudioStudioRoute
 import com.example.ui.screens.CharacterStudioScreen
 import com.example.ui.screens.CreateStoryScreen
+import com.example.ui.screens.ExportStudioScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.ImageStudioScreen
 import com.example.ui.screens.ProjectsScreen
@@ -165,6 +167,7 @@ fun AiStoryStudioRoot(
             StudioModuleTab.IMAGE -> navController.navigate(ImageStudioRoute(targetId)) { launchSingleTop = true }
             StudioModuleTab.VOICE -> navController.navigate(VoiceAudioStudioRoute(targetId)) { launchSingleTop = true }
             StudioModuleTab.VIDEO -> navController.navigate(VideoEditorRoute(targetId)) { launchSingleTop = true }
+            StudioModuleTab.EXPORT -> navController.navigate(ExportStudioRoute(targetId)) { launchSingleTop = true }
         }
     }
 
@@ -178,7 +181,8 @@ fun AiStoryStudioRoot(
                 dest.hasRoute<CharacterStudioRoute>() ||
                 dest.hasRoute<ImageStudioRoute>() ||
                 dest.hasRoute<VoiceAudioStudioRoute>() ||
-                dest.hasRoute<VideoEditorRoute>()
+                dest.hasRoute<VideoEditorRoute>() ||
+                dest.hasRoute<ExportStudioRoute>()
             is SettingsRoute -> dest.hasRoute<SettingsRoute>()
             else -> false
         }
@@ -292,6 +296,9 @@ fun AiStoryStudioRoot(
                             },
                             onOpenVideoEditor = { id ->
                                 navController.navigate(VideoEditorRoute(id ?: activeProjectId))
+                            },
+                            onOpenExportStudio = { id ->
+                                navController.navigate(ExportStudioRoute(id ?: activeProjectId))
                             },
                             onOpenSettings = { navigateTopLevel(SettingsRoute) }
                         )
@@ -516,6 +523,7 @@ fun AiStoryStudioRoot(
                             strings = strings,
                             projectDetails = details,
                             allProjects = allProjects,
+                            playbackState = mixerPlaybackState,
                             onSelectProject = { id ->
                                 viewModel.setActiveProject(id)
                                 navController.navigate(VideoEditorRoute(id)) {
@@ -524,6 +532,50 @@ fun AiStoryStudioRoot(
                             },
                             onCreateStory = { navController.navigate(CreateStoryRoute(resolvedId)) },
                             onNavigateModule = { tab -> navigateToModule(resolvedId, tab) },
+                            onMoveScene = viewModel::moveScene,
+                            onUpdateScene = viewModel::updateScene,
+                            onUpdateTimelineConfig = viewModel::updateTimelineConfig,
+                            onAutoGenerateSubtitles = viewModel::autoGenerateSubtitles,
+                            onUpsertSubtitle = viewModel::upsertSubtitle,
+                            onDeleteSubtitle = viewModel::deleteSubtitle,
+                            onApplySubtitleStyleAll = viewModel::applySubtitleStyleToAll,
+                            onPlayTimelinePreview = viewModel::playTimelinePreview,
+                            onStopPlayback = viewModel::stopAudioPlayback,
+                            onOpenExportStudio = { id ->
+                                navController.navigate(ExportStudioRoute(id))
+                            },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<ExportStudioRoute> { entry ->
+                        val route = entry.toRoute<ExportStudioRoute>()
+                        val resolvedId = route.projectId ?: activeProjectId
+                        val details = resolvedId?.let { id ->
+                            val flow = remember(id) { viewModel.observeProject(id) }
+                            val state by flow.collectAsStateWithLifecycle(initialValue = null)
+                            state
+                        }
+                        val capabilities = remember { viewModel.inspectDeviceRenderCapabilities() }
+                        ExportStudioScreen(
+                            strings = strings,
+                            projectDetails = details,
+                            allProjects = allProjects,
+                            deviceCapabilities = capabilities,
+                            onSelectProject = { id ->
+                                viewModel.setActiveProject(id)
+                                navController.navigate(ExportStudioRoute(id)) {
+                                    popUpTo<ExportStudioRoute> { inclusive = true }
+                                }
+                            },
+                            onCreateStory = { navController.navigate(CreateStoryRoute(resolvedId)) },
+                            onNavigateModule = { tab -> navigateToModule(resolvedId, tab) },
+                            onStartRender = viewModel::startVideoRender,
+                            onCancelRender = viewModel::cancelRenderJob,
+                            onRetryRender = viewModel::retryRenderJob,
+                            onSaveToGallery = viewModel::saveRenderedVideoToGallery,
+                            onExportToSafUri = viewModel::exportRenderedVideoToSafUri,
+                            onDeleteRenderedVideo = viewModel::deleteRenderedVideo,
                             onBack = { navController.popBackStack() }
                         )
                     }

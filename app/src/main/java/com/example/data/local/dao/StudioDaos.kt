@@ -12,11 +12,14 @@ import com.example.data.local.entity.CharacterImageEntity
 import com.example.data.local.entity.ImageGenerationJobEntity
 import com.example.data.local.entity.ProjectEntity
 import com.example.data.local.entity.ProviderConfigEntity
+import com.example.data.local.entity.RenderJobEntity
 import com.example.data.local.entity.SceneAudioEntity
 import com.example.data.local.entity.SceneEntity
 import com.example.data.local.entity.SceneImageEntity
 import com.example.data.local.entity.SceneSoundEffectEntity
+import com.example.data.local.entity.SceneTimelineConfigEntity
 import com.example.data.local.entity.StoryEntity
+import com.example.data.local.entity.SubtitleSegmentEntity
 import com.example.data.local.relation.ProjectWithDetails
 import kotlinx.coroutines.flow.Flow
 
@@ -295,4 +298,75 @@ interface SceneSfxDao {
 
     @Query("DELETE FROM scene_sound_effects WHERE id = :sfxId")
     suspend fun deleteSfxById(sfxId: String)
+}
+
+@Dao
+interface TimelineConfigDao {
+    @Query("SELECT * FROM scene_timeline_configs WHERE projectId = :projectId")
+    suspend fun getConfigsForProject(projectId: String): List<SceneTimelineConfigEntity>
+
+    @Query("SELECT * FROM scene_timeline_configs WHERE sceneId = :sceneId LIMIT 1")
+    suspend fun getConfigForScene(sceneId: String): SceneTimelineConfigEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertConfig(config: SceneTimelineConfigEntity)
+}
+
+@Dao
+interface SubtitleDao {
+    @Query("SELECT * FROM subtitle_segments WHERE projectId = :projectId ORDER BY startTimeMs ASC")
+    suspend fun getSubtitlesForProject(projectId: String): List<SubtitleSegmentEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSubtitles(subtitles: List<SubtitleSegmentEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSubtitle(subtitle: SubtitleSegmentEntity)
+
+    @Query("DELETE FROM subtitle_segments WHERE projectId = :projectId")
+    suspend fun deleteSubtitlesForProject(projectId: String)
+
+    @Query("DELETE FROM subtitle_segments WHERE id = :subtitleId")
+    suspend fun deleteSubtitleById(subtitleId: String)
+}
+
+@Dao
+interface RenderJobDao {
+    @Query("SELECT * FROM render_jobs ORDER BY createdAt DESC")
+    fun observeAllRenderJobs(): Flow<List<RenderJobEntity>>
+
+    @Query("SELECT * FROM render_jobs WHERE projectId = :projectId ORDER BY createdAt DESC")
+    fun observeRenderJobsForProject(projectId: String): Flow<List<RenderJobEntity>>
+
+    @Query("SELECT * FROM render_jobs WHERE id = :jobId")
+    suspend fun getRenderJobById(jobId: String): RenderJobEntity?
+
+    @Query("SELECT * FROM render_jobs WHERE status IN ('QUEUED', 'RUNNING')")
+    suspend fun getInterruptedJobs(): List<RenderJobEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertRenderJob(job: RenderJobEntity)
+
+    @Update
+    suspend fun updateRenderJob(job: RenderJobEntity)
+
+    @Query("UPDATE render_jobs SET status = :status, progress = :progress, statusMessage = :statusMessage, errorMessage = :errorMessage, updatedAt = :updatedAt WHERE id = :jobId")
+    suspend fun updateRenderProgress(
+        jobId: String,
+        status: String,
+        progress: Int,
+        statusMessage: String,
+        errorMessage: String? = null,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query("UPDATE render_jobs SET galleryUri = :galleryUri, updatedAt = :updatedAt WHERE id = :jobId")
+    suspend fun updateGalleryUri(
+        jobId: String,
+        galleryUri: String,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query("DELETE FROM render_jobs WHERE id = :jobId")
+    suspend fun deleteRenderJobById(jobId: String)
 }

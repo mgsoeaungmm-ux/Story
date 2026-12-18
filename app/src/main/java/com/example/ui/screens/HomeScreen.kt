@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.MovieFilter
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -75,6 +76,7 @@ fun HomeScreen(
     onOpenImageStudio: (String?) -> Unit,
     onOpenVoiceStudio: (String?) -> Unit,
     onOpenVideoEditor: (String?) -> Unit,
+    onOpenExportStudio: (String?) -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val activeProjects = projects.filter { !it.project.isArchived }
@@ -92,7 +94,8 @@ fun HomeScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 840.dp),
+                .widthIn(max = 840.dp)
+                .testTag("home_lazy_column"),
             contentPadding = PaddingValues(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
@@ -183,10 +186,17 @@ fun HomeScreen(
                         ),
                         PipelineModuleItem(
                             title = strings.screenVideoEditor,
-                            badge = "PART 3",
+                            badge = "EDITOR",
                             icon = Icons.Filled.MovieFilter,
                             tag = "home_tile_video",
                             onClick = { onOpenVideoEditor(latestProjectId) }
+                        ),
+                        PipelineModuleItem(
+                            title = strings.screenExportStudio,
+                            badge = "MP4",
+                            icon = Icons.Filled.VideoFile,
+                            tag = "home_tile_export",
+                            onClick = { onOpenExportStudio(latestProjectId) }
                         ),
                         PipelineModuleItem(
                             title = strings.screenProjects,
@@ -246,6 +256,9 @@ fun HomeScreen(
                                         )
                                     }
                                 }
+                            }
+                            if (pair.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
                             }
                         }
                     }
